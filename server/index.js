@@ -93,8 +93,8 @@ async function getUser(q,req){
 function cookie(t,age=604800){return 'sd_session='+t+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+age+(production?'; Secure':'')}
 function userRequired(u,role){if(!u)fail(401,'Алдымен жүйеге кіріңіз.');if(role&&(u.role!==role||(role==='admin'&&u.scope_dorm)))fail(403,'Бұл әрекетке рұқсат жоқ.')}
 function staffRequired(u,dormId){userRequired(u);if(u.role!=='admin'||(u.scope_dorm&&u.scope_dorm!==dormId))fail(403,'Бұл әрекетке рұқсат жоқ.')}
-const loginAttempts=new Map();
-function rate(req){const key=req.socket.remoteAddress||'unknown', t=Date.now();let x=loginAttempts.get(key);if(!x||x.until<t)x={n:0,until:t+60000};if(++x.n>25)fail(429,'Тым көп сұраныс. 1 минуттан кейін қайталаңыз.');loginAttempts.set(key,x);if(loginAttempts.size>1000)for(const [k,v] of loginAttempts)if(v.until<t)loginAttempts.delete(k)}
+const loginAttempts=new Map(),assistantAttempts=new Map();
+function rate(req,buckets=loginAttempts){const key=req.socket.remoteAddress||'unknown', t=Date.now();let x=buckets.get(key);if(!x||x.until<t)x={n:0,until:t+60000};if(++x.n>25)fail(429,'Тым көп сұраныс. 1 минуттан кейін қайталаңыз.');buckets.set(key,x);if(buckets.size>1000)for(const [k,v] of buckets)if(v.until<t)buckets.delete(k)}
 async function login(q,req,b,res){
  rate(req);const e=email(b.email),p=requireText(b.password,1,128,'Құпиясөз');
  let u=await q.one('SELECT u.*,da.dorm_id AS scope_dorm,da.enabled AS account_state FROM sd3_users u LEFT JOIN sd3_dorm_accounts da ON da.user_id=u.id WHERE u.email=? AND u.is_demo=?',e,mode);
@@ -230,7 +230,7 @@ const server=createServer(async(req,res)=>{
    res.setHeader('Content-Type','application/json; charset=utf-8');res.setHeader('Cache-Control','no-store');
    const b=await body(req);
    if(req.method==='POST'&&url.pathname==='/api/assistant'){
-    rate(req);requireText(b.question,1,500,'Сұрақ');
+    rate(req,assistantAttempts);requireText(b.question,1,500,'Сұрақ');
     const answer=await transaction(async q=>answerQuestion(b,await dorms(q)));
     res.end(JSON.stringify(await maybeEnhance(answer,b.language)));return;
    }
