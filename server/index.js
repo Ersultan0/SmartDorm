@@ -5,6 +5,7 @@ import {resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {db,dbType,initDB,transaction} from './db.js';
 import {catalog} from './catalog.js';
+import {answerQuestion, maybeEnhance} from './assistant.js';
 import {forecast,predictStay,modelInfo,csvData} from './ml.js';
 
 const PORT=Number(process.env.PORT||4000), production=process.env.NODE_ENV==='production';
@@ -47,13 +48,15 @@ async function seedCatalog(q){
   }
   if(!await q.one('SELECT dorm_id FROM sd3_catalog WHERE dorm_id=?',d.id))
    await q.run('INSERT INTO sd3_catalog VALUES(?,?)',d.id,JSON.stringify(d));
+  else await q.run('UPDATE sd3_catalog SET metadata=? WHERE dorm_id=?',JSON.stringify(d),d.id);
   if(!demo)await ensureDormAccount(q,d.id,d.login,d.university[0]+' · '+d.name[0]);
  }
 }
 async function dorms(q){
  const list=await q.rows('SELECT d.*,c.metadata FROM sd3_dorms d LEFT JOIN sd3_catalog c ON c.dorm_id=d.id WHERE d.is_demo=? ORDER BY d.university,d.name',mode);
+ const releases=await q.rows("SELECT a.dorm_id,a.planned_end,COUNT(*) AS count FROM sd3_applications a WHERE a.is_demo=? AND a.status IN ('approved','checked_in') AND a.planned_end>=? GROUP BY a.dorm_id,a.planned_end ORDER BY a.planned_end",mode,today());
  const rooms=await q.rows(`SELECT r.*, (SELECT COUNT(*) FROM sd3_applications a WHERE a.room_id=r.id AND a.status IN ('approved','checked_in')) AS occupied FROM sd3_rooms r JOIN sd3_dorms d ON d.id=r.dorm_id WHERE d.is_demo=? ORDER BY r.floor,r.number`,mode);
- return list.map(d=>{let rs=rooms.filter(r=>r.dorm_id===d.id).map(r=>({...r,occupied:Number(r.occupied),free:r.capacity-Number(r.occupied)}));let capacity=rs.reduce((s,r)=>s+r.capacity,0),occupied=rs.reduce((s,r)=>s+r.occupied,0);const {metadata,...record}=d;const c=metadata?JSON.parse(metadata):null;return {...record,catalog:c?{name:c.name,university:c.university,address:c.address,source:c.source,note:c.note,fee:c.fee}:null,rooms:rs,capacity,occupied,free:capacity-occupied}})
+ return list.map(d=>{let rs=rooms.filter(r=>r.dorm_id===d.id).map(r=>({...r,occupied:Number(r.occupied),free:r.capacity-Number(r.occupied)}));let capacity=rs.reduce((s,r)=>s+r.capacity,0),occupied=rs.reduce((s,r)=>s+r.occupied,0);const {metadata,...record}=d;const c=metadata?JSON.parse(metadata):null;return {...record,catalog:c?{name:c.name,university:c.university,address:c.address,source:c.source,note:c.note,fee:c.fee,ownership:c.ownership||'public',location:c.location||null}:null,rooms:rs,capacity,occupied,free:capacity-occupied,releases:releases.filter(r=>r.dorm_id===d.id).slice(0,5).map(r=>({date:String(r.planned_end).slice(0,10),count:Number(r.count)}))}})
 }
 async function seed(){
  await transaction(async q=>{
@@ -90,8 +93,8 @@ async function getUser(q,req){
 function cookie(t,age=604800){return 'sd_session='+t+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+age+(production?'; Secure':'')}
 function userRequired(u,role){if(!u)fail(401,'Алдымен жүйеге кіріңіз.');if(role&&(u.role!==role||(role==='admin'&&u.scope_dorm)))fail(403,'Бұл әрекетке рұқсат жоқ.')}
 function staffRequired(u,dormId){userRequired(u);if(u.role!=='admin'||(u.scope_dorm&&u.scope_dorm!==dormId))fail(403,'Бұл әрекетке рұқсат жоқ.')}
-const loginAttempts=new Map();
-function rate(req){const key=req.socket.remoteAddress||'unknown', t=Date.now();let x=loginAttempts.get(key);if(!x||x.until<t)x={n:0,until:t+60000};if(++x.n>25)fail(429,'Тым көп сұраныс. 1 минуттан кейін қайталаңыз.');loginAttempts.set(key,x);if(loginAttempts.size>1000)for(const [k,v] of loginAttempts)if(v.until<t)loginAttempts.delete(k)}
+const loginAttempts=new Map(),assistantAttempts=new Map();
+function rate(req,buckets=loginAttempts){const key=req.socket.remoteAddress||'unknown', t=Date.now();let x=buckets.get(key);if(!x||x.until<t)x={n:0,until:t+60000};if(++x.n>25)fail(429,'Тым көп сұраныс. 1 минуттан кейін қайталаңыз.');buckets.set(key,x);if(buckets.size>1000)for(const [k,v] of buckets)if(v.until<t)buckets.delete(k)}
 async function login(q,req,b,res){
  rate(req);const e=email(b.email),p=requireText(b.password,1,128,'Құпиясөз');
  let u=await q.one('SELECT u.*,da.dorm_id AS scope_dorm,da.enabled AS account_state FROM sd3_users u LEFT JOIN sd3_dorm_accounts da ON da.user_id=u.id WHERE u.email=? AND u.is_demo=?',e,mode);
@@ -123,7 +126,7 @@ async function appData(q,u){
 }
 async function route(q,req,res,url,b){
  const p=url.pathname,m=req.method;const u=await getUser(q,req);
- if(m==='GET'&&p==='/api/health')return {ok:true,version:'3.1.0',database:dbType,demo};
+ if(m==='GET'&&p==='/api/health')return {ok:true,version:'3.2.0',database:dbType,demo};
  if(m==='GET'&&p==='/api/public')return {demo,dorms:(await dorms(q)).map(({rooms,...d})=>d),dbType};
  if(m==='GET'&&p==='/api/me')return {user:u?clean(u):null,demo};
  if(m==='POST'&&p==='/api/login')return {user:await login(q,req,b,res)};
@@ -217,15 +220,21 @@ async function body(req){
  let s='';for await(const chunk of req){s+=chunk;if(s.length>16000)fail(413,'Сұраныс тым үлкен.')}
  try{const b=JSON.parse(s||'{}');if(!b||typeof b!=='object'||Array.isArray(b))fail(400,'JSON нысаны қажет.');return b}catch(e){fail(400,'JSON форматы қате.')}
 }
-const files={'/':'index.html','/index.html':'index.html','/app.js':'app.js','/styles.css':'styles.css','/i18n.js':'i18n.js','/favicon.svg':'favicon.svg'};
+const files={'/map.js':'map.js','/guide.js':'guide.js','/':'index.html','/index.html':'index.html','/app.js':'app.js','/styles.css':'styles.css','/i18n.js':'i18n.js','/favicon.svg':'favicon.svg'};
 const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'};
 const server=createServer(async(req,res)=>{
- res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','same-origin');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+ res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','strict-origin-when-cross-origin');res.setHeader('X-Frame-Options','DENY');res.setHeader('Permissions-Policy','geolocation=(self)');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
  try{
   const url=new URL(req.url,'http://localhost');
   if(url.pathname.startsWith('/api/')){
    res.setHeader('Content-Type','application/json; charset=utf-8');res.setHeader('Cache-Control','no-store');
-   const b=await body(req);const result=await transaction(q=>route(q,req,res,url,b));res.end(JSON.stringify(result));return
+   const b=await body(req);
+   if(req.method==='POST'&&url.pathname==='/api/assistant'){
+    rate(req,assistantAttempts);requireText(b.question,1,500,'Сұрақ');
+    const answer=await transaction(async q=>answerQuestion(b,await dorms(q)));
+    res.end(JSON.stringify(await maybeEnhance(answer,b.language)));return;
+   }
+   const result=await transaction(q=>route(q,req,res,url,b));res.end(JSON.stringify(result));return
   }
   if(req.method!=='GET'&&req.method!=='HEAD')fail(405,'Method not allowed.');
   const file=files[url.pathname];if(!file)fail(404,'Бет табылмады.');

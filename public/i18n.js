@@ -1,4 +1,14 @@
-const rows=`Ай|Месяц|Month
+const rows=`Карта|Карта|Map
+Ассистент|Ассистент|Assistant
+Картадан іздеу|Поиск на карте|Find on map
+Карта және ассистент|Карта и ассистент|Map and assistant
+Картадан іздеу және ассистент|Поиск на карте и ассистент|Map search and assistant
+Жатақхана іздеу және өтініш бойынша көмек.|Поиск общежития и помощь с заявкой.|Find dormitories and get application help.
+Жатақхана түрі|Тип общежития|Dormitory type
+Барлық түрі|Все типы|All types
+Мемлекеттік ЖОО|Государственные вузы|Public universities
+Жекеменшік|Частные|Private
+Ай|Месяц|Month
 Айлық|Ежемесячный|Monthly
 Айлық дерек:|Месячные данные:|Monthly data:
 Айлық сұраныс пен қабылдау болжамы|Прогноз месячного спроса и заселения|Monthly demand and admissions forecast
