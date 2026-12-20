@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: smartdorm-almaty
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python app.py
+    disk:
+      name: housing
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+      - key: BIND
+        value: 0.0.0.0
+      - key: HTTPS
+        value: "1"
+      - key: ADMIN_PASSWORD
+        sync: false
