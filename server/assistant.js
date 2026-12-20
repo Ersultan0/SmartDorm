@@ -25,14 +25,16 @@ const aliases=[
 export function answerQuestion(b,all){
  const l=['kk','ru','en'].includes(b.language)?b.language:'kk',i=['kk','ru','en'].indexOf(l), T=k=>texts[k][i], v=(a,f)=>a?.[i]??f;
  const q=normalized(b.question);
+ const requestedDate=q.match(/\b20\d{2}-\d{2}-\d{2}\b/)?.[0];
+ const until=requestedDate&&!Number.isNaN(Date.parse(requestedDate))&&new Date(requestedDate).toISOString().slice(0,10)===requestedDate?requestedDate:null;
  const result=(answer,dormIds=[],intent='help',context={})=>({answer,dormIds,context,engine:'database',intent});
  if(/\b\d{12}\b|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|(?:\+?7|8)[\s(]*\d{3}[\s)\-]*\d{3}[\s\-]*\d{2}[\s\-]*\d{2}|password\s*[:=]|пароль\s*[:=]/iu.test(q))return result(T('privacy'),[],'privacy');
  const apply=match(q,/өтініш|отиниш|тіркел|заявк|подать|apply|application|register/u);
  const status=match(q,/статус|мәртеб|күйі|қарал|track|status|rejected|бас тарт/u);
  const nearest=match(q,/жақын|жакын|рядом|ближайш|near|closest|карт|map|distance|қашық/u);
- const vacancy=match(q,/бос|свобод|мест[ао]?|vacan|availab|bed[s]?\b|occupan/u);
- const release=match(q,/қашан|кашан|когда|освобод|выезд|checkout|check.out|move.out|when|босай|шығу|шыг/u);
- const price=match(q,/баға|бага|теңге|тенге|₸|стоимост|цен[ауы]|бюджет|budget|price|cheap|арзан|дешев|\bunder\b|\bkzt\b|\bдо\s*\d/u);
+ const vacancy=match(q,/бос|орын|свобод|мест[ао]?|vacan|availab|bed[s]?\b|occupan/u);
+ const release=Boolean(until)||match(q,/қашан|кашан|когда|освобод|выезд|checkout|check.out|move.out|when|босай|шығу|шыг/u);
+ const price=match(q,/баға|бага|тұрады|турады|теңге|тенге|₸|стоимост|цен[ауы]|бюджет|budget|price|cheap|арзан|дешев|\bunder\b|\bkzt\b|\bдо\s*\d/u);
  const addr=match(q,/мекенжай|адрес|address|где|қайда|where/u);
  const privateOnly=match(q,/жеке|жекеменшік|частн|private|часн/u), publicOnly=match(q,/мемлекетт|государств|\bpublic\b/u);
  const university=aliases.find(([re])=>re.test(q))?.[1];
@@ -40,14 +42,13 @@ export function answerQuestion(b,all){
  const explicit=all.find(d=>d.id===b.dormId)?.id;
  const previous=all.find(d=>d.id===b.context?.dormId)?.id;
  const priorUni=typeof b.context?.university==='string'&&aliases.some(a=>a[1]===b.context.university)?b.context.university:null;
- const own=privateOnly?'private':publicOnly?'public':null;
+ const own=privateOnly?'private':publicOnly?'public':(!university&&!explicit&&!previous&&['public','private'].includes(b.context?.ownership)?b.context.ownership:null);
  const amount=q.match(/(\d{1,3}(?:[\s.,]\d{3})+|\d{4,6}|\d{1,3})\s*(мың|мын|тыс(?:яч)?|k\b|теңге|тенге|₸|kzt)?/iu);
  let budget=null;
  if(amount&&(price||amount[2])){const n=Number(amount[1].replace(/[\s.,]/g,''));if(Number.isFinite(n))budget=Math.min(1000000,n*(/мың|мын|тыс|^k$/iu.test(amount[2]||'')?1000:1));if(budget<1000)budget=null}
- const until=q.match(/\b20\d{2}-\d{2}-\d{2}\b/)?.[0];
  const specific=explicit||(university||num||own?null:previous);
- let uni=university||(num?priorUni:null);
- const context={...(specific?{dormId:specific}:{}),...(uni?{university:uni}:{})};
+ let uni=university||(!specific&&!own&&(num||vacancy||release||price||addr)?priorUni:null);
+ const context={...(specific?{dormId:specific}:{}),...(uni?{university:uni}:{}),...(own?{ownership:own}:{})};
  if(status&&apply)return result(T('status'),[],'status',context);
  if(apply&&!vacancy&&!price&&!addr&&!nearest&&(!release||/қашан.*өтініш|когда.*заявк|when.*apply/u.test(q)))return result(T('apply'),specific?[specific]:[],'apply',context);
  if(nearest)return result(T('nearest'),[],'nearest',context);
@@ -66,7 +67,7 @@ export function answerQuestion(b,all){
   const fee=d.catalog?.fee===null||(!d.catalog&&!d.monthly_fee)?dict('бағасы белгісіз','цена неизвестна','price unknown')[i]:Number(d.monthly_fee).toLocaleString(l)+' ₸/'+dict('ай','мес','month')[i];
   const beds=!d.capacity?T('unknown'):dict('Базада бос: ','Свободно по базе: ','Free in database: ')[i]+Math.max(0,d.free)+' / '+d.capacity;
   const dates=(d.releases||[]).filter(r=>!until||r.date<=until).slice(0,3).map(r=>r.date+' — '+r.count+' '+dict('жоспарланған шығу','план. выездов','planned checkout(s)')[i]);
-  const schedule=release?'\n'+(dates.length?(until?T('date')+' ':'')+dates.join('; '):T('noschedule')):'';
+  const schedule=release?'\n'+(dates.length?(until?T('date')+' ':'')+dates.join('; '):until&&d.releases?.length?dict('Көрсетілген күнге дейін жоспарланған шығу жоқ.','До указанной даты выезды не запланированы.','No planned checkouts by the specified date.')[i]:T('noschedule')):'';
   return title+'\n'+v(d.catalog?.address,d.address)+' · '+fee+'\n'+beds+schedule;
  });
  const next=ds.length===1?{...context,dormId:ds[0].id}:context;
