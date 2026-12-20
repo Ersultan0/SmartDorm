@@ -1,0 +1,52 @@
+import {test,before,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {forecast,modelInfo,predictStay} from '../server/ml.js';
+const dir=mkdtempSync(join(tmpdir(),'sd-test-')),file=join(dir,'test.sqlite'),port=17431,base='http://127.0.0.1:'+port;
+let child,adminCookie='',studentCookie='',otherCookie='';
+async function start(){child=spawn(process.execPath,['server/index.js'],{env:{...process.env,PORT:String(port),DEMO_MODE:'1',NODE_ENV:'test',DATABASE_URL:'',SQLITE_PATH:file},stdio:['ignore','pipe','pipe']});let err='';child.stderr.on('data',x=>err+=x);for(let i=0;i<80;i++){try{if((await fetch(base+'/api/health')).ok)return}catch{} if(child.exitCode!==null)throw Error(err);await new Promise(r=>setTimeout(r,100))}throw Error('Server not ready: '+err)}
+async function stop(){if(child&&!child.killed){child.kill();await new Promise(r=>child.once('exit',r))}}
+before(start);after(async()=>{await stop();rmSync(dir,{recursive:true,force:true})});
+async function req(path,{cookie='',body,status=200}={}){const r=await fetch(base+'/api'+path,{method:body?'POST':'GET',headers:{...(cookie?{Cookie:cookie}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});let data=await r.json();assert.equal(r.status,status,JSON.stringify(data));return {data,cookie:r.headers.get('set-cookie')?.split(';')[0]}}
+test('secure end-to-end lifecycle, persistence and ML',async()=>{
+ await req('/dashboard',{status:401});
+ adminCookie=(await req('/login',{body:{email:'admin@smartdorm.test',password:'AdminDemo2026!'}})).cookie;
+ studentCookie=(await req('/login',{body:{email:'student@smartdorm.test',password:'StudentDemo2026!'}})).cookie;
+ const aDash=(await req('/dashboard',{cookie:adminCookie})).data;assert.equal(aDash.user.role,'admin');
+ const sDash=(await req('/dashboard',{cookie:studentCookie})).data;assert.equal(sDash.user.role,'student');assert.equal(sDash.students.length,0);assert.equal(sDash.apps.length,0);
+ await req('/ml',{cookie:studentCookie,status:403});
+ await req('/dorms',{cookie:studentCookie,body:{name:'forbidden'},status:403});
+ const unique='test@test.invalid';
+ await req('/register',{body:{name:'Test Student',email:unique,password:'AstrongPassword1',university:'Test University',course:2,phone:'+77001112233',role:'admin'}});
+ otherCookie=(await req('/login',{body:{email:unique,password:'AstrongPassword1'}})).cookie;
+ assert.equal((await req('/dashboard',{cookie:otherCookie})).data.user.role,'student');
+ const d=(await req('/dorms',{cookie:adminCookie,body:{name:'Test Dorm',university:'Test University',address:'Test street 1',fee:50000}})).data;
+ const room=(await req('/rooms',{cookie:adminCookie,body:{dormId:d.id,number:'101',floor:1,capacity:1}})).data;
+ const dates={start:new Date(Date.now()+86400000).toISOString().slice(0,10),end:new Date(Date.now()+90*86400000).toISOString().slice(0,10)};
+ const a=(await req('/applications',{cookie:studentCookie,body:{dormId:d.id,...dates,notes:'Test'}})).data;
+ await req('/applications',{cookie:studentCookie,body:{dormId:d.id,...dates},status:409});
+ const other=(await req('/applications',{cookie:otherCookie,body:{dormId:d.id,...dates}})).data;
+ await req('/applications/action',{cookie:otherCookie,body:{id:a.id,action:'cancel'},status:403});
+ await req('/applications/action',{cookie:adminCookie,body:{id:a.id,action:'approve',roomId:room.id}});
+ await req('/applications/action',{cookie:adminCookie,body:{id:other.id,action:'approve',roomId:room.id},status:409});
+ let dorm=(await req('/dashboard',{cookie:adminCookie})).data.dorms.find(x=>x.id===d.id);assert.equal(dorm.free,0);
+ await req('/applications/action',{cookie:adminCookie,body:{id:a.id,action:'checkin'}});
+ await req('/payments',{cookie:adminCookie,body:{appId:a.id,period:'2026-12',amount:50000,method:'Bank transfer'}});
+ await req('/payments',{cookie:adminCookie,body:{appId:a.id,period:'2026-12',amount:50000,method:'Bank transfer'},status:409});
+ const ticket=(await req('/tickets',{cookie:studentCookie,body:{title:'Internet',description:'Internet not working'}})).data;
+ await req('/tickets/action',{cookie:adminCookie,body:{id:ticket.id,status:'closed',reply:'Fixed'}});
+ const before=(await req('/dashboard',{cookie:studentCookie})).data;assert.equal(before.payments.length,1);assert.equal(before.tickets.find(t=>t.id===ticket.id).status,'closed');
+ await req('/applications/action',{cookie:adminCookie,body:{id:a.id,action:'checkout'}});
+ dorm=(await req('/dashboard',{cookie:adminCookie})).data.dorms.find(x=>x.id===d.id);assert.equal(dorm.free,1);
+ await req('/applications/action',{cookie:adminCookie,body:{id:other.id,action:'approve',roomId:room.id}});
+ const ml=(await req('/ml?year=2027',{cookie:adminCookie})).data;assert.equal(ml.forecast.length,12);assert.equal(ml.model.source,'synthetic');
+ const stay=(await req('/ml/stay',{cookie:adminCookie,body:{months:9,course:2,month:9}})).data;assert.ok(stay.days>150&&stay.days<350);
+ const csv=(await req('/dataset?type=stay',{cookie:adminCookie})).data;assert.equal(csv.csv.trim().split('\n').length,1001);
+ await stop();await start();
+ const restored=(await req('/dashboard',{cookie:studentCookie})).data;assert.equal(restored.apps.find(x=>x.id===a.id).status,'checked_out');assert.equal(restored.payments.length,1);
+ await req('/logout',{cookie:studentCookie,body:{}});await req('/dashboard',{cookie:studentCookie,status:401});
+});
+test('ML deterministic held-out evaluation',()=>{assert.equal(modelInfo.monthly.test,24);assert.equal(modelInfo.stay.test,200);assert.ok(modelInfo.monthly.demand.mae>0);assert.ok(forecast(2027).every(x=>x.accepted<=x.demand));assert.ok(predictStay(12,2,9)>predictStay(2,2,9))});

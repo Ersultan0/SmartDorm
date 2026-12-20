@@ -1,30 +1,9 @@
 {
   "name": "smartdorm-almaty",
+  "version": "3.0.0",
   "private": true,
-  "version": "2.0.0",
   "type": "module",
-  "scripts": {
-    "dev": "concurrently \"vite --host 0.0.0.0\" \"node server/index.js\"",
-    "frontend": "vite --host 0.0.0.0",
-    "server": "node server/index.js",
-    "build": "vite build",
-    "preview": "vite preview"
-  },
-  "dependencies": {
-    "@vitejs/plugin-react": "latest",
-    "bcryptjs": "latest",
-    "concurrently": "latest",
-    "cors": "latest",
-    "dotenv": "^18.0.10",
-    "express": "latest",
-    "jsonwebtoken": "latest",
-    "lowdb": "latest",
-    "lucide-react": "latest",
-    "nodemailer": "^10.4.0",
-    "pg": "^8.23.1",
-    "react": "latest",
-    "react-dom": "latest",
-    "react-router-dom": "latest",
-    "vite": "latest"
-  }
+  "engines": {"node": ">=22.13.0"},
+  "scripts": {"dev":"node --env-file-if-exists=.env server/index.js","server":"node --env-file-if-exists=.env server/index.js","start":"node --env-file-if-exists=.env server/index.js","build":"node scripts/build.js","test":"node --test tests/*.test.js","train":"node server/ml.js"},
+  "dependencies": {"pg":"^8.23.1","bcryptjs":"^3.0.3"}
 }

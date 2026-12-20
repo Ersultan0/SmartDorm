@@ -1,0 +1,29 @@
+{
+  "method": "Ridge linear regression",
+  "source": "synthetic",
+  "seed": 731,
+  "monthly": {
+    "train": 96,
+    "test": 24,
+    "period": "2016–2025",
+    "demand": {
+      "mae": 6.74,
+      "rmse": 8.54,
+      "r2": 0.96
+    },
+    "accepted": {
+      "mae": 6.78,
+      "rmse": 8.04,
+      "r2": 0.93
+    }
+  },
+  "stay": {
+    "train": 800,
+    "test": 200,
+    "metrics": {
+      "mae": 17.64,
+      "rmse": 21.73,
+      "r2": 0.94
+    }
+  }
+}
