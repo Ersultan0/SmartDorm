@@ -1,897 +1,194 @@
-import "dotenv/config";
-import express from "express";
-import cors from "cors";
-import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
-import { randomInt } from "crypto";
+import {createServer} from 'node:http';
+import {randomUUID,randomBytes,scryptSync,timingSafeEqual,createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {resolve,dirname} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {db,dbType,initDB,transaction} from './db.js';
+import {forecast,predictStay,modelInfo,csvData} from './ml.js';
 
-import pool, { initDatabase } from "./db.js";
-import staffRouter from "./staff.js";
-const app = express();
-
-const PORT = process.env.PORT || 4000;
-const JWT_SECRET =
-  process.env.JWT_SECRET ||
-  "smartdorm-local-development-secret-change-later";
-
-app.use(cors());
-app.use(express.json());
-app.use("/api/staff", staffRouter);
-
-const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-const phoneRe = /^\+7 7\d{2} \d{3} \d{2} \d{2}$/;
-
-const nameRe =
-  /^[A-Za-zА-Яа-яӘәҒғҚқҢңӨөҰұҮүҺһІіЁё'’.-]+(?:\s+[A-Za-zА-Яа-яӘәҒғҚқҢңӨөҰұҮүҺһІіЁё'’.-]+)+$/u;
-
-const passwordRe =
-  /^(?=.*[A-Za-zА-Яа-яӘәҒғҚқҢңӨөҰұҮүҺһІіЁё])(?=.*\d).{8,}$/u;
-
-function error(res, status, message, field = null) {
-  return res.status(status).json({
-    message,
-    field,
-  });
+const PORT=Number(process.env.PORT||4000), production=process.env.NODE_ENV==='production';
+const demo=process.env.DEMO_MODE==='1'||(!production&&process.env.DEMO_MODE!=='0');
+const mode=Number(demo), root=resolve(dirname(fileURLToPath(import.meta.url)),'../public');
+if(production&&!process.env.DATABASE_URL&&process.env.ALLOW_SQLITE_PRODUCTION!=='1')throw Error('Set DATABASE_URL to persistent PostgreSQL for production.');
+const now=()=>new Date().toISOString(), today=()=>now().slice(0,10),uuid=randomUUID;
+const hash=s=>createHash('sha256').update(s).digest('hex');
+const makePassword=p=>{const salt=randomBytes(16).toString('hex');return 'scrypt:'+salt+':'+scryptSync(p,salt,64).toString('hex')};
+async function checkPassword(p,h){
+ try{if(h.startsWith('scrypt:')){const [,s,k]=h.split(':');return timingSafeEqual(scryptSync(p,s,64),Buffer.from(k,'hex'))}
+ if(h.startsWith('$2'))return (await import('bcryptjs')).default.compare(p,h);
+ return false}catch{return false}
 }
-
-async function loadUser(id) {
-  const userResult = await pool.query(
-    `
-    SELECT
-      id,
-      role,
-      full_name,
-      email,
-      phone,
-      city,
-      is_blocked,
-      block_reason,
-      blocked_at,
-      last_login_at,
-      created_at
-    FROM users
-    WHERE id = $1
-    `,
-    [id]
-  );
-
-  if (!userResult.rows.length) {
-    return null;
-  }
-
-  const row = userResult.rows[0];
-
-  const safeUser = {
-    id: row.id,
-    role: row.role,
-    fullName: row.full_name,
-    email: row.email,
-    phone: row.phone,
-    city: row.city,
-
-    isBlocked: row.is_blocked,
-    blockReason: row.block_reason,
-    blockedAt: row.blocked_at,
-    lastLoginAt: row.last_login_at,
-
-    createdAt: row.created_at,
-  };
-
-  if (row.role === "student") {
-    const profileResult = await pool.query(
-      `
-      SELECT
-        university,
-        faculty,
-        course
-      FROM student_profiles
-      WHERE user_id = $1
-      `,
-      [id]
-    );
-
-    const profile = profileResult.rows[0] || {};
-
-    return {
-      ...safeUser,
-      university: profile.university,
-      faculty: profile.faculty,
-      course: profile.course,
-    };
-  }
-
-  if (row.role === "admin" || row.role === "staff") {
-    const profileResult = await pool.query(
-      `
-      SELECT
-        position,
-        organization_type,
-        university,
-        dormitory_name,
-        dormitory_address
-      FROM admin_profiles
-      WHERE user_id = $1
-      `,
-      [id]
-    );
-
-    const profile = profileResult.rows[0] || {};
-
-    return {
-      ...safeUser,
-      position: profile.position,
-      organizationType: profile.organization_type,
-      university: profile.university,
-      dormitoryName: profile.dormitory_name,
-      dormitoryAddress: profile.dormitory_address,
-    };
-  }
-
-  return safeUser;
+function fail(code,message){throw Object.assign(new Error(message),{code})}
+function requireText(v,min,max,label){if(typeof v!=='string'||v.trim().length<min||v.trim().length>max)fail(400,label+' дұрыс толтырыңыз.');return v.trim()}
+function integer(v,min,max,label){const x=Number(v);if(v===''||!Number.isInteger(x)||x<min||x>max)fail(400,label+' дұрыс енгізіңіз.');return x}
+function date(v,label){if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v)||Number.isNaN(Date.parse(v))||new Date(v).toISOString().slice(0,10)!==v)fail(400,label+' дұрыс енгізіңіз.');return v}
+const days=(a,b)=>Math.round((Date.parse(b)-Date.parse(a))/86400000);
+function email(v){const e=requireText(v,5,180,'Email').toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))fail(400,'Email форматы қате.');return e}
+function password(v){if(typeof v!=='string'||v.length<10||v.length>128)fail(400,'Құпиясөз 10–128 таңбадан тұруы керек.');return v}
+const clean=u=>({id:u.id,name:u.name,email:u.email,role:u.role,university:u.university,course:u.course,phone:u.phone,isDemo:!!u.is_demo});
+const statusActive="('pending','approved','checked_in')";
+const baseApp=`SELECT a.*,u.name AS student_name,u.email AS student_email,u.university AS student_university,u.course,d.name AS dorm_name,d.monthly_fee,r.number AS room_number FROM sd3_applications a JOIN sd3_users u ON u.id=a.user_id JOIN sd3_dorms d ON d.id=a.dorm_id LEFT JOIN sd3_rooms r ON r.id=a.room_id`;
+async function addUser(q,{name,email,password,role='student',university='',course=1,phone='',isDemo=mode}){
+ const id=uuid();await q.run('INSERT INTO sd3_users(id,name,email,password_hash,role,university,course,phone,created_at,is_demo) VALUES(?,?,?,?,?,?,?,?,?,?)',id,name,email,makePassword(password),role,university,course,phone,now(),isDemo);return id
 }
-
-app.get("/", (req, res) => {
-  res.json({
-    ok: true,
-    name: "SmartDorm API",
-    message: "SmartDorm backend is running",
-  });
-});
-app.post("/api/auth/send-code", async (req, res) => {
-  try {
-    const email = String(req.body?.email || "")
-      .trim()
-      .toLowerCase();
-
-    if (!email || !emailRe.test(email)) {
-      return error(
-        res,
-        400,
-        "Invalid email format",
-        "email"
-      );
-    }
-
-    // Бұл email бұрын тіркелген бе?
-    const existingUser = await pool.query(
-      `
-      SELECT id
-      FROM users
-      WHERE LOWER(email) = $1
-      `,
-      [email]
-    );
-
-    if (existingUser.rows.length) {
-      return error(
-        res,
-        409,
-        "This email is already registered",
-        "email"
-      );
-    }
-
-    // 100000 - 999999 аралығындағы 6 таңбалы код
-    const code = String(
-      randomInt(100000, 1000000)
-    );
-
-    // Кодты ашық түрде базаға сақтамаймыз
-    const codeHash = await bcrypt.hash(code, 10);
-
-    // Код 10 минут жұмыс істейді
-    const expiresAt =
-      new Date(Date.now() + 10 * 60 * 1000);
-
-    await pool.query(
-      `
-      INSERT INTO email_verifications
-      (
-        email,
-        code_hash,
-        expires_at,
-        verified
-      )
-      VALUES ($1, $2, $3, FALSE)
-
-      ON CONFLICT (email)
-
-      DO UPDATE SET
-        code_hash = EXCLUDED.code_hash,
-        expires_at = EXCLUDED.expires_at,
-        verified = FALSE,
-        created_at = CURRENT_TIMESTAMP
-      `,
-      [
-        email,
-        codeHash,
-        expiresAt
-      ]
-    );
-
-    // Send verification email through Brevo HTTPS API
-    const mailResponse = await fetch(
-      "https://api.brevo.com/v3/smtp/email",
-      {
-        method: "POST",
-
-        headers: {
-          "Content-Type": "application/json",
-          accept: "application/json",
-          "api-key": process.env.BREVO_API_KEY,
-        },
-
-        body: JSON.stringify({
-          sender: {
-            name: "SmartDorm",
-            email: process.env.MAIL_USER,
-          },
-
-          to: [
-            {
-              email: email,
-            },
-          ],
-
-          subject: "SmartDorm verification code",
-
-          textContent: `
-Welcome to SmartDorm!
-
-Your verification code is:
-
-${code}
-
-This code expires in 10 minutes.
-
-Do not share this code with anyone.
-      `,
-        }),
-
-        signal: AbortSignal.timeout(15000),
-      }
-    );
-
-    // Check whether Brevo accepted the email
-    if (!mailResponse.ok) {
-      console.error(
-        "Brevo email error:",
-        mailResponse.status
-      );
-
-      throw new Error("Failed to send verification email");
-    }
-
-    console.log("Verification email accepted by Brevo");
-
-    return res.json({
-      ok: true,
-      message: "Verification code sent"
-    });
-
-  } catch (err) {
-    console.error("SEND CODE ERROR:", err);
-
-    return res.status(500).json({
-      message: "Verification code could not be sent"
-    });
-  }
-});
-app.post("/api/auth/verify-code", async (req, res) => {
-  try {
-    const email = String(req.body?.email || "")
-      .trim()
-      .toLowerCase();
-
-    const code = String(req.body?.code || "")
-      .trim();
-
-    if (!email || !code) {
-      return res.status(400).json({
-        message: "Email and code are required"
-      });
-    }
-
-    if (!/^\d{6}$/.test(code)) {
-      return res.status(400).json({
-        message: "Code must contain 6 digits"
-      });
-    }
-
-    const result = await pool.query(
-      `
-      SELECT *
-      FROM email_verifications
-      WHERE email = $1
-      `,
-      [email]
-    );
-
-    if (!result.rows.length) {
-      return res.status(400).json({
-        message: "Verification code not found"
-      });
-    }
-
-    const verification = result.rows[0];
-
-    if (
-      new Date(verification.expires_at) <
-      new Date()
-    ) {
-      return res.status(400).json({
-        message: "Verification code has expired"
-      });
-    }
-
-    const correct = await bcrypt.compare(
-      code,
-      verification.code_hash
-    );
-
-    if (!correct) {
-      return res.status(400).json({
-        message: "Incorrect verification code"
-      });
-    }
-
-    await pool.query(
-      `
-      UPDATE email_verifications
-      SET verified = TRUE
-      WHERE email = $1
-      `,
-      [email]
-    );
-
-    return res.json({
-      ok: true,
-      verified: true,
-      message: "Email verified"
-    });
-
-  } catch (err) {
-    console.error("VERIFY CODE ERROR:", err);
-
-    return res.status(500).json({
-      message: "Verification failed"
-    });
-  }
-});
-
-app.post("/api/auth/register", async (req, res) => {
-  const body = req.body || {};
-
-  const {
-    role,
-    fullName,
-    email,
-    phone,
-    password,
-    university,
-    faculty,
-    course,
-    position,
-    organizationType,
-    dormitoryName,
-    dormitoryAddress,
-  } = body;
-
-  if (!["student", "admin"].includes(role)) {
-    return error(res, 400, "Invalid role", "role");
-  }
-
-  if (!fullName || !nameRe.test(fullName.trim())) {
-    return error(
-      res,
-      400,
-      "Full name must contain at least two words",
-      "fullName"
-    );
-  }
-
-  if (!email || !emailRe.test(email.trim())) {
-    return error(res, 400, "Invalid email format", "email");
-  }
-
-  if (!phone || !phoneRe.test(phone)) {
-    return error(
-      res,
-      400,
-      "Phone format must be +7 777 123 45 67",
-      "phone"
-    );
-  }
-
-  if (!password || !passwordRe.test(password)) {
-    return error(
-      res,
-      400,
-      "Password must be at least 8 characters and contain a letter and a number",
-      "password"
-    );
-  }
-
-  if (role === "student") {
-    if (!university) {
-      return error(res, 400, "University is required", "university");
-    }
-
-    if (!faculty || faculty.trim().length < 2) {
-      return error(
-        res,
-        400,
-        "Faculty / major is required",
-        "faculty"
-      );
-    }
-
-    if (![1, 2, 3, 4, 5, 6].includes(Number(course))) {
-      return error(res, 400, "Invalid year of study", "course");
-    }
-  }
-
-  if (role === "admin") {
-    if (!["university", "private"].includes(organizationType)) {
-      return error(
-        res,
-        400,
-        "Organization type is required",
-        "organizationType"
-      );
-    }
-
-    if (organizationType === "university" && !university) {
-      return error(
-        res,
-        400,
-        "University is required",
-        "university"
-      );
-    }
-
-    if (!position || position.trim().length < 2) {
-      return error(res, 400, "Position is required", "position");
-    }
-
-    if (!dormitoryName || dormitoryName.trim().length < 3) {
-      return error(
-        res,
-        400,
-        "Dormitory name is required",
-        "dormitoryName"
-      );
-    }
-
-    if (!dormitoryAddress || dormitoryAddress.trim().length < 6) {
-      return error(
-        res,
-        400,
-        "Dormitory address is required",
-        "dormitoryAddress"
-      );
-    }
-  }
-
-  const normalizedEmail = email.trim().toLowerCase();
-  const verificationResult = await pool.query(
-    `
-  SELECT verified, expires_at
-  FROM email_verifications
-  WHERE email = $1
-  `,
-    [normalizedEmail]
-  );
-
-  if (!verificationResult.rows.length) {
-    return error(
-      res,
-      403,
-      "Please verify your email first",
-      "email"
-    );
-  }
-
-  const verification =
-    verificationResult.rows[0];
-
-  if (!verification.verified) {
-    return error(
-      res,
-      403,
-      "Email is not verified",
-      "email"
-    );
-  }
-
-  if (
-    new Date(verification.expires_at) <
-    new Date()
-  ) {
-    return error(
-      res,
-      403,
-      "Email verification has expired",
-      "email"
-    );
-  }
-
-  const existing = await pool.query(
-    "SELECT id FROM users WHERE LOWER(email) = $1",
-    [normalizedEmail]
-  );
-
-  if (existing.rows.length) {
-    return error(
-      res,
-      409,
-      "This email is already registered",
-      "email"
-    );
-  }
-
-  const passwordHash = await bcrypt.hash(password, 12);
-
-  const client = await pool.connect();
-
-  try {
-    await client.query("BEGIN");
-
-    const userResult = await client.query(
-      `
-      INSERT INTO users
-      (role, full_name, email, phone, password_hash, city)
-      VALUES ($1, $2, $3, $4, $5, $6)
-      RETURNING id
-      `,
-      [
-        role,
-        fullName.trim(),
-        normalizedEmail,
-        phone,
-        passwordHash,
-        "Almaty",
-      ]
-    );
-
-    const userId = userResult.rows[0].id;
-
-    if (role === "student") {
-      await client.query(
-        `
-        INSERT INTO student_profiles
-        (user_id, university, faculty, course)
-        VALUES ($1, $2, $3, $4)
-        `,
-        [
-          userId,
-          university,
-          faculty.trim(),
-          Number(course),
-        ]
-      );
-    } else {
-      await client.query(
-        `
-        INSERT INTO admin_profiles
-        (
-          user_id,
-          position,
-          organization_type,
-          university,
-          dormitory_name,
-          dormitory_address
-        )
-        VALUES ($1, $2, $3, $4, $5, $6)
-        `,
-        [
-          userId,
-          position.trim(),
-          organizationType,
-          organizationType === "university"
-            ? university
-            : null,
-          dormitoryName.trim(),
-          dormitoryAddress.trim(),
-        ]
-      );
-    }
-
-    await client.query("COMMIT");
-
-    await pool.query(
-      `
-  DELETE FROM email_verifications
-  WHERE email = $1
-  `,
-      [normalizedEmail]
-    );
-
-    return res.status(201).json({
-      ok: true,
-      userId,
-    });
-  } catch (err) {
-    await client.query("ROLLBACK");
-
-    console.error(err);
-
-    return error(
-      res,
-      500,
-      "Registration failed. Please try again."
-    );
-  } finally {
-    client.release();
-  }
-});
-
-app.post("/api/auth/login", async (req, res) => {
-  const { email, password } = req.body || {};
-
-  if (!email || !emailRe.test(email.trim())) {
-    return error(res, 400, "Invalid email format", "email");
-  }
-
-  if (!password) {
-    return error(res, 400, "Password is required", "password");
-  }
-
-  const result = await pool.query(
-    `
-    SELECT
-  id,
-  role,
-  password_hash,
-  is_blocked,
-  block_reason
-FROM users
-WHERE LOWER(email) = $1
-    `,
-    [email.trim().toLowerCase()]
-  );
-
-  if (!result.rows.length) {
-    return error(res, 401, "Invalid email or password");
-  }
-
-  const row = result.rows[0];
-  if (row.is_blocked) {
-    return res.status(403).json({
-      message: "Your SmartDorm account has been blocked.",
-      blocked: true,
-      reason: row.block_reason,
-    });
-  }
-
-  const ok = await bcrypt.compare(
-    password,
-    row.password_hash
-  );
-
-  if (!ok) {
-    return error(res, 401, "Invalid email or password");
-  }
-
-  const user = await loadUser(row.id);
-
-  const token = jwt.sign(
-    {
-      sub: row.id,
-      role: row.role,
-    },
-    JWT_SECRET,
-    {
-      expiresIn: "7d",
-    }
-  );
-
-  return res.json({
-    token,
-    user,
-  });
-});
-
-function auth(req, res, next) {
-  const header = req.headers.authorization || "";
-
-  const token = header.startsWith("Bearer ")
-    ? header.slice(7)
-    : null;
-
-  if (!token) {
-    return error(res, 401, "Unauthorized");
-  }
-
-  try {
-    const payload = jwt.verify(token, JWT_SECRET);
-
-    req.userId = Number(payload.sub);
-    req.userRole = payload.role;
-
-    next();
-  } catch {
-    return error(
-      res,
-      401,
-      "Invalid or expired token"
-    );
-  }
+async function audit(q,u,action,target){await q.run('INSERT INTO sd3_audit VALUES(?,?,?,?,?)',uuid(),u.id,action,target,now())}
+async function dorms(q){
+ const list=await q.rows('SELECT * FROM sd3_dorms WHERE is_demo=? ORDER BY name',mode);
+ const rooms=await q.rows(`SELECT r.*, (SELECT COUNT(*) FROM sd3_applications a WHERE a.room_id=r.id AND a.status IN ('approved','checked_in')) AS occupied FROM sd3_rooms r JOIN sd3_dorms d ON d.id=r.dorm_id WHERE d.is_demo=? ORDER BY r.floor,r.number`,mode);
+ return list.map(d=>{let rs=rooms.filter(r=>r.dorm_id===d.id).map(r=>({...r,occupied:Number(r.occupied),free:r.capacity-Number(r.occupied)}));let capacity=rs.reduce((s,r)=>s+r.capacity,0),occupied=rs.reduce((s,r)=>s+r.occupied,0);return {...d,rooms:rs,capacity,occupied,free:capacity-occupied}})
 }
-
-app.get("/api/me", auth, async (req, res) => {
-  try {
-    const user = await loadUser(req.userId);
-
-    if (!user) {
-      return error(res, 404, "User not found");
-    }
-
-    return res.json({
-      user,
-    });
-  } catch (err) {
-    console.error(err);
-
-    return error(
-      res,
-      500,
-      "Failed to load user"
-    );
+async function seed(){
+ await transaction(async q=>{
+  if(process.env.ADMIN_EMAIL&&process.env.ADMIN_PASSWORD){
+    const e=email(process.env.ADMIN_EMAIL),p=password(process.env.ADMIN_PASSWORD);
+    const old=await q.one('SELECT * FROM sd3_users WHERE email=?',e);
+    if(!old)await addUser(q,{name:process.env.ADMIN_NAME||'SmartDorm әкімшісі',email:e,password:p,role:'admin',isDemo:mode});
+    else if(old.role!=='admin'||old.is_demo!==mode)throw Error('ADMIN_EMAIL is already registered in a different role or mode.');
   }
-});
-
-app.post("/api/chat", auth, async (req, res) => {
-  const message = String(
-    req.body?.message || ""
-  ).trim();
-
-  const lang = ["kk", "ru", "en"].includes(
-    req.body?.lang
-  )
-    ? req.body.lang
-    : "kk";
-
-  if (!message) {
-    return error(
-      res,
-      400,
-      "Message is required"
-    );
+  if(!demo)return;
+  const e='admin@smartdorm.test';
+  if(await q.one('SELECT id FROM sd3_users WHERE email=?',e))return;
+  await addUser(q,{name:'Айдана Қасым',email:e,password:'AdminDemo2026!',role:'admin'});
+  const student=await addUser(q,{name:'Ержан Сапар',email:'student@smartdorm.test',password:'StudentDemo2026!',university:'Алматы IT университеті (үлгі)',course:2,phone:'+7 700 000 00 01'});
+  const list=[['Campus Residence','Алматы IT университеті (үлгі)','Алматы, кампус A (үлгі)',45000],['Alatau Student House','Жеке жатақхана (үлгі)','Алматы, кампус B (үлгі)',55000],['Green Campus','Алматы университеті (үлгі)','Алматы, кампус C (үлгі)',38000]];
+  let j=0;for(const [name,univ,address,fee] of list){const id='demo-dorm-'+(++j);await q.run('INSERT INTO sd3_dorms VALUES(?,?,?,?,?,?,?)',id,name,univ,address,fee,1,now());for(let f=1;f<=3;f++)for(let k=1;k<=4;k++)await q.run('INSERT INTO sd3_rooms VALUES(?,?,?,?,?)',id+'-'+f+k,id,String(f*100+k),f,k%2?4:2)}
+  for(let i=1;i<=18;i++){
+    const uid=await addUser(q,{name:'Үлгі студент '+String(i).padStart(2,'0'),email:'sample'+i+'@smartdorm.test',password:randomBytes(16).toString('hex'),university:'Алматы университеті (үлгі)',course:1+i%4});
+    const d='demo-dorm-'+(1+i%3),r=d+'-1'+(1+i%4),s=i<=9?'checked_in':i<=12?'approved':i<=15?'pending':'checked_out';
+    const start='2026-09-01',end='2027-05-31',created='2026-08-'+String(10+i).padStart(2,'0')+'T10:00:00.000Z';
+    await q.run('INSERT INTO sd3_applications VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',uuid(),uid,d,s==='pending'?null:r,s,start,end,'Үлгі өтініш','',created,created,s==='pending'?null:created,s==='checked_in'||s==='checked_out'?start:null,s==='checked_out'?'2026-11-30':null,1);
   }
-
-  const lower = message.toLowerCase();
-
-  const replies = {
-    kk: {
-      vacancy:
-        "Бос орындар «Жатақханалар» бөлімінде көрсетіледі.",
-      apply:
-        "Жатақханаға өтініш беру үшін «Менің өтініштерім» бөліміне өтіңіз.",
-      docs:
-        "Студент профилі, университет мәліметтері және қажетті құжаттар керек болады.",
-      maintenance:
-        "Техникалық мәселені «Техникалық өтініштер» бөлімінен жіберуге болады.",
-      default:
-        "Мен SmartDorm көмекшісімін. Бос орын, өтініш, құжаттар немесе техникалық мәселе туралы сұраңыз.",
-    },
-
-    ru: {
-      vacancy:
-        "Свободные места показываются в разделе «Общежития».",
-      apply:
-        "Для подачи заявки откройте раздел «Мои заявки».",
-      docs:
-        "Необходимы данные профиля студента, сведения об университете и документы.",
-      maintenance:
-        "Техническую проблему можно отправить в разделе «Тех. заявки».",
-      default:
-        "Я помощник SmartDorm. Спросите о свободных местах, заявках, документах или технических проблемах.",
-    },
-
-    en: {
-      vacancy:
-        "Available places are shown in the Dormitories section.",
-      apply:
-        "Open My Applications to submit a dormitory application.",
-      docs:
-        "Student profile information, university details and application documents are required.",
-      maintenance:
-        "You can report a technical issue in the Maintenance section.",
-      default:
-        "I am the SmartDorm assistant. Ask about availability, applications, documents or maintenance.",
-    },
-  };
-
-  const r = replies[lang];
-
-  let reply;
-
-  if (/бос|свобод|vacan|place|орын/.test(lower)) {
-    reply = r.vacancy;
-  } else if (
-    /өтініш|заяв|apply|application/.test(lower)
-  ) {
-    reply = r.apply;
-  } else if (
-    /құжат|документ|document/.test(lower)
-  ) {
-    reply = r.docs;
-  } else if (
-    /жөндеу|ремонт|maintenance|сын|слом|problem|тех/.test(
-      lower
-    )
-  ) {
-    reply = r.maintenance;
-  } else {
-    reply = r.default;
-  }
-
-  try {
-    await pool.query(
-      `
-      INSERT INTO chat_messages
-      (user_id, message, reply, language)
-      VALUES ($1, $2, $3, $4)
-      `,
-      [
-        req.userId,
-        message,
-        reply,
-        lang,
-      ]
-    );
-
-    return res.json({
-      reply,
-    });
-  } catch (err) {
-    console.error(err);
-
-    return error(
-      res,
-      500,
-      "Chat message could not be saved"
-    );
-  }
-});
-
-app.get("/api/health", async (req, res) => {
-  try {
-    await pool.query("SELECT 1");
-
-    return res.json({
-      ok: true,
-      database: "postgresql",
-      city: "Almaty",
-    });
-  } catch (err) {
-    console.error(err);
-
-    return res.status(500).json({
-      ok: false,
-      database: "disconnected",
-    });
-  }
-});
-
-async function startServer() {
-  try {
-    await initDatabase();
-
-    app.listen(PORT, "0.0.0.0", () => {
-      console.log(
-        `SmartDorm API running on port ${PORT}`
-      );
-    });
-  } catch (err) {
-    console.error(
-      "Failed to start SmartDorm:",
-      err
-    );
-
-    process.exit(1);
-  }
+  await q.run('INSERT INTO sd3_tickets VALUES(?,?,?,?,?,?,?,?)',uuid(),student,'Интернетке қосылу','Кампус желісіне қалай қосыламын?','open','',now(),now());
+ })
 }
+await initDB();await seed();
 
-startServer();
+async function getUser(q,req){
+ const token=(req.headers.cookie||'').match(/(?:^|;\s*)sd_session=([a-f0-9]{64})(?:;|$)/)?.[1];
+ if(!token)return null;
+ return q.one('SELECT u.* FROM sd3_sessions s JOIN sd3_users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at>? AND u.is_demo=?',hash(token),now(),mode);
+}
+function cookie(t,age=604800){return 'sd_session='+t+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+age+(production?'; Secure':'')}
+function userRequired(u,role){if(!u)fail(401,'Алдымен жүйеге кіріңіз.');if(role&&u.role!==role)fail(403,'Бұл әрекетке рұқсат жоқ.')}
+const loginAttempts=new Map();
+function rate(req){const key=req.socket.remoteAddress||'unknown', t=Date.now();let x=loginAttempts.get(key);if(!x||x.until<t)x={n:0,until:t+60000};if(++x.n>25)fail(429,'Тым көп сұраныс. 1 минуттан кейін қайталаңыз.');loginAttempts.set(key,x);if(loginAttempts.size>1000)for(const [k,v] of loginAttempts)if(v.until<t)loginAttempts.delete(k)}
+async function login(q,req,b,res){
+ rate(req);const e=email(b.email),p=requireText(b.password,1,128,'Құпиясөз');
+ let u=await q.one('SELECT * FROM sd3_users WHERE email=? AND is_demo=?',e,mode);
+ // Legacy student accounts on PostgreSQL: import only after checking the old hash and block status.
+ if(!u&&!demo&&dbType==='PostgreSQL'){
+   const exists=await q.one("SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name='users'");
+   if(exists){
+     const legacy=await q.one("SELECT u.*,s.university,s.course FROM users u LEFT JOIN student_profiles s ON s.user_id=u.id WHERE LOWER(u.email)=? AND u.role='student' AND COALESCE(u.is_blocked,FALSE)=FALSE",e);
+     if(legacy&&await checkPassword(p,legacy.password_hash)){
+       const id=uuid();await q.run('INSERT INTO sd3_users VALUES(?,?,?,?,?,?,?,?,?,?)',id,legacy.full_name,e,makePassword(p),'student',legacy.university||'',legacy.course||1,legacy.phone||'',now(),0);
+       u=await q.one('SELECT * FROM sd3_users WHERE id=?',id);
+     }
+   }
+ }
+ if(!u||!(await checkPassword(p,u.password_hash)))fail(401,'Email немесе құпиясөз дұрыс емес.');
+ const token=randomBytes(32).toString('hex');await q.run('DELETE FROM sd3_sessions WHERE expires_at<?',now());
+ await q.run('INSERT INTO sd3_sessions VALUES(?,?,?)',hash(token),u.id,new Date(Date.now()+604800000).toISOString());
+ res.setHeader('Set-Cookie',cookie(token));return clean(u);
+}
+async function appData(q,u){
+ const list=await dorms(q),admin=u.role==='admin';
+ const apps=await q.rows(baseApp+' WHERE a.is_demo=?'+(admin?'':' AND a.user_id=?')+' ORDER BY a.created_at DESC',...(admin?[mode]:[mode,u.id]));
+ const tickets=await q.rows('SELECT t.*,u.name AS student_name FROM sd3_tickets t JOIN sd3_users u ON u.id=t.user_id WHERE u.is_demo=?'+(admin?'':' AND t.user_id=?')+' ORDER BY t.created_at DESC',...(admin?[mode]:[mode,u.id]));
+ const payments=await q.rows('SELECT p.*,u.name AS student_name,d.name AS dorm_name FROM sd3_payments p JOIN sd3_users u ON u.id=p.user_id JOIN sd3_applications a ON a.id=p.application_id JOIN sd3_dorms d ON d.id=a.dorm_id WHERE u.is_demo=?'+(admin?'':' AND p.user_id=?')+' ORDER BY p.created_at DESC',...(admin?[mode]:[mode,u.id]));
+ const students=admin?await q.rows("SELECT id,name,email,university,course,created_at FROM sd3_users WHERE role='student' AND is_demo=? ORDER BY created_at DESC",mode):[];
+ const history=admin?await q.rows('SELECT l.*,u.name AS actor_name FROM sd3_audit l JOIN sd3_users u ON u.id=l.actor WHERE u.is_demo=? ORDER BY l.created_at DESC LIMIT 30',mode):[];
+ return {user:clean(u),dorms:list,apps,tickets,payments,students,history,demo,dbType};
+}
+async function route(q,req,res,url,b){
+ const p=url.pathname,m=req.method;const u=await getUser(q,req);
+ if(m==='GET'&&p==='/api/health')return {ok:true,version:'3.0.0',database:dbType,demo};
+ if(m==='GET'&&p==='/api/public')return {demo,dorms:(await dorms(q)).map(({rooms,...d})=>d),dbType};
+ if(m==='GET'&&p==='/api/me')return {user:u?clean(u):null,demo};
+ if(m==='POST'&&p==='/api/login')return {user:await login(q,req,b,res)};
+ if(m==='POST'&&p==='/api/register'){
+  rate(req);const e=email(b.email);if(await q.one('SELECT id FROM sd3_users WHERE email=?',e))fail(409,'Бұл email тіркелген.');
+  if(!demo&&dbType==='PostgreSQL'){
+    const t=await q.one("SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name='users'");
+    if(t&&await q.one('SELECT id FROM users WHERE LOWER(email)=?',e))fail(409,'Email бұрын тіркелген. Жүйеге кіріңіз.');
+  }
+  await addUser(q,{name:requireText(b.name,2,100,'Аты-жөні'),email:e,password:password(b.password),university:requireText(b.university,2,150,'Университет'),course:integer(b.course,1,6,'Курс'),phone:requireText(b.phone,7,30,'Телефон')});return {message:'Тіркелу аяқталды. Жүйеге кіріңіз.'}
+ }
+ if(m==='POST'&&p==='/api/logout'){
+  const t=(req.headers.cookie||'').match(/sd_session=([a-f0-9]{64})/)?.[1];if(t)await q.run('DELETE FROM sd3_sessions WHERE token=?',hash(t));res.setHeader('Set-Cookie',cookie('',0));return {ok:true}
+ }
+ userRequired(u);
+ if(m==='GET'&&p==='/api/dashboard')return appData(q,u);
+ if(m==='GET'&&p==='/api/ml'){userRequired(u,'admin');const year=integer(url.searchParams.get('year')||String(new Date().getFullYear()),2026,2030,'Жыл');return {year,forecast:forecast(year),model:modelInfo}}
+ if(m==='POST'&&p==='/api/ml/stay'){userRequired(u,'admin');return {days:predictStay(integer(b.months,1,12,'Ай'),integer(b.course,1,6,'Курс'),integer(b.month,1,12,'Басталу айы')),source:'synthetic'}}
+ if(m==='GET'&&p==='/api/dataset'){userRequired(u,'admin');const name=url.searchParams.get('type')==='stay'?'stay':'monthly';return {csv:csvData(name),name:'synthetic_'+name+'.csv'}}
+ if(m==='POST'&&p==='/api/applications'){
+   userRequired(u,'student');const dorm=await q.one('SELECT * FROM sd3_dorms WHERE id=? AND is_demo=?',String(b.dormId),mode);if(!dorm)fail(404,'Жатақхана табылмады.');
+   if(await q.one('SELECT id FROM sd3_applications WHERE user_id=? AND status IN '+statusActive,u.id))fail(409,'Сізде белсенді өтініш бар.');
+   const start=date(b.start,'Кіру күні'),end=date(b.end,'Шығу күні');if(start<today()||days(start,end)<1||days(start,end)>400)fail(400,'Кіру күні бүгіннен кейін, мерзім 1–400 күн болуы керек.');
+   const id=uuid();await q.run('INSERT INTO sd3_applications VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',id,u.id,dorm.id,null,'pending',start,end,requireText(b.notes||' ',0,1000,'Ескертпе'),'',now(),now(),null,null,null,mode);await audit(q,u,'application_created',id);return {ok:true,id}
+ }
+ if(m==='POST'&&p==='/api/applications/action'){
+   const a=await q.one('SELECT * FROM sd3_applications WHERE id=? AND is_demo=?',String(b.id),mode);if(!a)fail(404,'Өтініш табылмады.');
+   const action=b.action;let next=null,room=a.room_id,decision=a.decided_at,ci=a.check_in,co=a.check_out,note=a.decision_note;
+   if(action==='cancel'){if(u.role!=='student'||a.user_id!==u.id)fail(403,'Рұқсат жоқ.');if(!['pending','approved'].includes(a.status))fail(409,'Өтінішті кері қайтаруға болмайды.');next='cancelled';decision=now();}
+   else{
+    userRequired(u,'admin');
+    if(action==='approve'&&a.status==='pending'){
+      const r=await q.one('SELECT * FROM sd3_rooms WHERE id=? AND dorm_id=?',String(b.roomId),a.dorm_id);if(!r)fail(400,'Дұрыс бөлмені таңдаңыз.');
+      const occupied=Number((await q.one("SELECT COUNT(*) AS n FROM sd3_applications WHERE room_id=? AND status IN ('approved','checked_in')",r.id)).n);
+      if(occupied>=r.capacity)fail(409,'Бөлмеде бос орын жоқ.');next='approved';room=r.id;decision=now();
+    }else if(action==='reject'&&a.status==='pending'){next='rejected';note=requireText(b.note,2,500,'Себеп');decision=now()}
+    else if(action==='checkin'&&a.status==='approved'){next='checked_in';ci=today()}
+    else if(action==='checkout'&&a.status==='checked_in'){next='checked_out';co=today()}
+    else fail(409,'Бұл күйде әрекет жасауға болмайды.');
+   }
+   await q.run('UPDATE sd3_applications SET status=?,room_id=?,decision_note=?,decided_at=?,check_in=?,check_out=?,updated_at=? WHERE id=?',next,room,note,decision,ci,co,now(),a.id);await audit(q,u,'application_'+action,a.id);return {ok:true}
+ }
+ if(m==='POST'&&p==='/api/dorms'){
+   userRequired(u,'admin');const id=uuid();await q.run('INSERT INTO sd3_dorms VALUES(?,?,?,?,?,?,?)',id,requireText(b.name,2,100,'Атауы'),requireText(b.university,2,150,'Университет'),requireText(b.address,3,200,'Мекенжай'),integer(b.fee,0,1000000,'Бағасы'),mode,now());await audit(q,u,'dorm_created',id);return {id}
+ }
+ if(m==='POST'&&p==='/api/rooms'){
+   userRequired(u,'admin');const d=await q.one('SELECT * FROM sd3_dorms WHERE id=? AND is_demo=?',String(b.dormId),mode);if(!d)fail(404,'Жатақхана жоқ.');const n=requireText(b.number,1,20,'Бөлме');if(await q.one('SELECT id FROM sd3_rooms WHERE dorm_id=? AND number=?',d.id,n))fail(409,'Бөлме бұрын қосылған.');const id=uuid();await q.run('INSERT INTO sd3_rooms VALUES(?,?,?,?,?)',id,d.id,n,integer(b.floor,0,30,'Қабат'),integer(b.capacity,1,12,'Орын саны'));await audit(q,u,'room_created',id);return {id}
+ }
+ if(m==='POST'&&p==='/api/tickets'){
+   userRequired(u,'student');const id=uuid();await q.run('INSERT INTO sd3_tickets VALUES(?,?,?,?,?,?,?,?)',id,u.id,requireText(b.title,3,100,'Тақырып'),requireText(b.description,5,1500,'Сипаттама'),'open','',now(),now());await audit(q,u,'ticket_created',id);return {id}
+ }
+ if(m==='POST'&&p==='/api/tickets/action'){
+   userRequired(u,'admin');const t=await q.one('SELECT t.* FROM sd3_tickets t JOIN sd3_users u ON u.id=t.user_id WHERE t.id=? AND u.is_demo=?',String(b.id),mode);if(!t)fail(404,'Сұраныс табылмады.');if(!['open','in_progress','closed'].includes(b.status))fail(400,'Күй қате.');await q.run('UPDATE sd3_tickets SET status=?,reply=?,updated_at=? WHERE id=?',b.status,requireText(b.reply||' ',0,1000,'Жауап'),now(),t.id);await audit(q,u,'ticket_updated',t.id);return {ok:true}
+ }
+ if(m==='POST'&&p==='/api/payments'){
+   userRequired(u,'admin');const a=await q.one("SELECT * FROM sd3_applications WHERE id=? AND is_demo=? AND status IN ('checked_in','checked_out')",String(b.appId),mode);if(!a)fail(400,'Орналасу жазбасын таңдаңыз.');
+   const period=requireText(b.period,7,7,'Ай');if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(period))fail(400,'Ай дұрыс емес.');
+   if(await q.one('SELECT id FROM sd3_payments WHERE application_id=? AND period=?',a.id,period))fail(409,'Бұл айға төлем тіркелген.');
+   const id=uuid();await q.run('INSERT INTO sd3_payments VALUES(?,?,?,?,?,?,?)',id,a.user_id,a.id,integer(b.amount,1,10000000,'Сома'),period,requireText(b.method,2,50,'Төлем тәсілі'),now());await audit(q,u,'payment_recorded',id);return {id}
+ }
+ fail(404,'Мұндай сұраныс жоқ.');
+}
+async function body(req){
+ if(!['POST','PUT','PATCH'].includes(req.method))return {};
+ if(!(req.headers['content-type']||'').startsWith('application/json'))fail(415,'JSON сұраныс қажет.');
+ if(req.headers['sec-fetch-site']==='cross-site')fail(403,'Сыртқы сұраныс қабылданбайды.');
+ if(req.headers.origin){const host=(req.headers['x-forwarded-host']||req.headers.host);if(new URL(req.headers.origin).host!==host)fail(403,'Origin сәйкес емес.')}
+ let s='';for await(const chunk of req){s+=chunk;if(s.length>16000)fail(413,'Сұраныс тым үлкен.')}
+ try{const b=JSON.parse(s||'{}');if(!b||typeof b!=='object'||Array.isArray(b))fail(400,'JSON нысаны қажет.');return b}catch(e){fail(400,'JSON форматы қате.')}
+}
+const files={'/':'index.html','/index.html':'index.html','/app.js':'app.js','/styles.css':'styles.css','/favicon.svg':'favicon.svg'};
+const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'};
+const server=createServer(async(req,res)=>{
+ res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','same-origin');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+ try{
+  const url=new URL(req.url,'http://localhost');
+  if(url.pathname.startsWith('/api/')){
+   res.setHeader('Content-Type','application/json; charset=utf-8');res.setHeader('Cache-Control','no-store');
+   const b=await body(req);const result=await transaction(q=>route(q,req,res,url,b));res.end(JSON.stringify(result));return
+  }
+  if(req.method!=='GET'&&req.method!=='HEAD')fail(405,'Method not allowed.');
+  const file=files[url.pathname];if(!file)fail(404,'Бет табылмады.');
+  res.setHeader('Content-Type',mime[file.slice(file.lastIndexOf('.'))]);res.setHeader('Cache-Control','no-cache');res.end(req.method==='HEAD'?undefined:readFileSync(resolve(root,file)));
+ }catch(e){
+  if(!e.code||typeof e.code!=='number')console.error(e);
+  res.statusCode=typeof e.code==='number'?e.code:500;res.setHeader('Content-Type','application/json; charset=utf-8');res.end(JSON.stringify({message:res.statusCode===500?'Сервер қатесі. Қайталап көріңіз.':e.message}));
+ }
+});
+server.listen(PORT,'0.0.0.0',()=>console.log('SmartDorm v3 http://localhost:'+PORT+' | '+dbType+' | '+(demo?'DEMO':'PRODUCTION')));

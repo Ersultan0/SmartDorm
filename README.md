@@ -1,69 +1,64 @@
-# SmartDorm v2 — Almaty
+# SmartDorm v3 — Алматы
 
-Full-stack diploma prototype for a student dormitory management system focused on Almaty university students.
+Студенттік жатақханаларды басқаруға арналған веб-жүйе. Бұл нұсқа өтініш жіберу, қолмен қабылдау, бөлме брондау, қоныстану/шығу, қызмет көрсету сұранысы, төлем есебі және ML зерттеуін бір жүйеге біріктіреді.
 
-## What is included
+## Жергілікті іске қосу (Windows / VS Code)
 
-- One-page public advertising/landing page
-- Kazakh / Russian / English interface
-- Login and multi-step registration
-- First registration step: Student or Administrator
-- Administrator: University dormitory or Private dormitory
-- University dropdown with 35 Almaty higher education institutions
-- Student registration: full name, email, Kazakhstan phone, university, faculty/major, year, password
-- Administrator registration: full name, email, phone, position, dormitory type, university when relevant, dormitory name/address, password
-- Client-side validation with red invalid fields
-- Server-side validation
-- Unique email check
-- Password hashing with bcrypt
-- SQLite database
-- JWT login
-- Successful registration message, then automatic switch to Login
-- Login only asks for email + password
-- Separate authenticated SmartDorm Portal
-- Different Student/Admin menus
-- Profile data loaded from database
-- Smart Assistant / chatbot demo with chat history saved to database
-- ML/Analytics area shown as a prototype
-- Download application button still uses `href="#"`
-
-## Run in VS Code / Windows
-
-Open the SmartDorm-v2 folder in VS Code.
-
-If PowerShell blocks npm scripts, use `npm.cmd`.
+Node.js 22.13+ немесе 24 LTS орнатыңыз. Жоба бумасын ашып, PowerShell терминалында:
 
 ```powershell
-npm.cmd install
 npm.cmd run dev
 ```
 
-Then open:
+Сайт: http://localhost:4000. Жергілікті режимде npm install міндетті емес: сервер Node.js ішкі HTTP, SQLite және crypto модульдерін қолданады. SQLite деректері `data/smartdorm-v3.sqlite` файлында сақталады. PostgreSQL қолдану керек болса, `npm.cmd ci` орындаңыз.
 
-```text
-http://localhost:5173
+Оқу аккаунттары (тек DEMO_MODE=1 немесе development):
+
+| Рөл | Email | Құпиясөз |
+| --- | --- | --- |
+| Әкімші | admin@smartdorm.test | AdminDemo2026! |
+| Студент | student@smartdorm.test | StudentDemo2026! |
+
+Дерекқорды әдейі өшірмейінше, тіркелу, өтініш, төлем және басқа өзгерістер сақталады. Үлгі нысандары мен студенттер синтетикалық және шынайы Алматы ұйымдары емес.
+
+## Сессияда көрсету сценарийі
+
+1. Студент ретінде кіріп, жатақхана таңдаңыз және болашақ кіру/шығу күндерін енгізіңіз.
+2. Әкімші кабинетінде жаңа өтінішті қабылдап, бос бөлме таңдаңыз. Брондау орын санын азайтады.
+3. «Кіргізу» батырмасымен нақты кіру күнін белгілеңіз. «Шығару» нақты шығу күнін сақтап, орынды босатады.
+4. Студент техникалық сұраныс жібереді, әкімші жауап беріп, мәртебесін өзгертеді.
+5. Әкімші нақты алынған төлемді есепке алады. Бұл онлайн төлем шлюзі емес.
+6. ML және аналитикада база көрсеткіштерін, айлық сұраныс/қабылдау болжамын, болжамдық тұру күнін, тест метрикаларын және CSV файлдарды көрсетіңіз.
+
+## Render / PostgreSQL
+
+Қолданыстағы Render Node Web Service үшін ұсынылатын параметрлер:
+
+- Branch: алдымен `smartdorm-v3` (staging/preview service), тексерілген соң `main`.
+- Build Command: `npm ci && npm run build`.
+- Start Command: `npm start` (бұрынғы `npm run server` да қолданылады).
+- Node: >=22.13; ұсынылады 24 LTS.
+- Health Check Path: `/api/health`.
+- `NODE_ENV=production`, `DEMO_MODE=0`, `DATABASE_URL` — Render PostgreSQL ішкі connection string.
+- `ADMIN_EMAIL`, `ADMIN_PASSWORD` (кемінде 10 таңба, кездейсоқ күшті құпиясөз), `ADMIN_NAME`. Environment Variables арқылы енгізіңіз. Ешқашан GitHub-қа құпияларды жүктемеңіз.
+- Әкімші аккаунты алғашқы іске қосылғанда осы конфигурациядан жасалады. Кейін сол қадам құпиясөзді автоматты түрде өзгертпейді.
+- Егер оқуға арналған бөлек online орта қажет болса, жеке PostgreSQL дерекқорын және `DEMO_MODE=1` пайдаланыңыз. Бұл аккаунттар жалпыға белгілі, сондықтан нақты студент дерегін енгізбеңіз және сайтты жеке тестке ғана пайдаланыңыз.
+
+V3 үшін `sd3_*` кестелері жасалады; бұрынғы кестелерге DROP/DELETE орындалмайды. Бұрынғы PostgreSQL студент аккаунттары, егер бұғатталмаған болса, ескі bcrypt құпиясөзімен кірген сәтте жаңа аккаунтқа көшіріледі. Ескі өтініштер, әкімшілер, чат тарихы және төлемдер автоматты көшірілмейді. Алғашқы іске қосу алдында дерекқордың сақтық көшірмесін жасаңыз. Бұрынғы «admin» тіркелімін жүйелік әкімшіге автоматты түрлендіру әдейі өшірілді.
+
+## ML зерттеуі
+
+`npm run train` — бірдей seed=731 арқылы жасанды CSV-ларды және метриканы қайта шығарады. Модель ridge linear regression, айлық дерек үшін уақыт бойынша бөлінген train 96 / test 24, тұру дерегі үшін train 800 / test 200. Тест метрикалары синтетикалық мақсат функциясының үйренілуін бағалайды, нақты әлемдегі сапаны дәлелдемейді. Модель жеке студентті қабылдау/қабылдамау шешімін шығармайды; әкімші брондауды орын сыйымдылығы мен нақты құжаттарға сүйеніп қолмен жүргізеді. `server/ml.js` функциялары сервер іске қосылған сайын дәл сол деректерден коэффициенттерді оқытады. Болашақта нақты анонимделген деректермен оқыту мен тәуелсіз валидация қажет.
+
+## Тест
+
+```powershell
+npm.cmd test
+npm.cmd run build
 ```
 
-Backend API:
+Тест SQLite режимінде рөлдік шектеулер, өтініштің қайталанбауы, сыйымдылық, кіргізу/шығару, төлем/сұраныс, сессия жабу, қайта іске қосқаннан кейінгі сақталу және ML метрикаларын тексереді. PostgreSQL және Render staging тесті бөлек орындалуы тиіс. Қолданыстағы сайтты ауыстырмас бұрын staging тексеріңіз.
 
-```text
-http://localhost:4000
-```
+## Шектеулер
 
-Database file is created automatically here:
-
-```text
-server/data/smartdorm.db
-```
-
-## Important
-
-The dormitory availability numbers currently shown inside the portal are clearly marked as demo data. Registration, login, database storage, profile loading and the rule-based Smart Assistant are functional.
-
-For production later:
-- move JWT secret to `.env`
-- use PostgreSQL instead of local SQLite
-- add email verification / password reset
-- add actual dormitory/application/maintenance tables
-- add real ML model endpoints
-- deploy backend and database to a server
+Қазіргі интерфейс қазақша. Электрондық поштаны растау/құпиясөзді қалпына келтіру, төлем шлюзі және хабарландыру интеграциялары осы нұсқаға кірмейді. Тек студент өзі тіркеле алады; әкімші сервер конфигурациясынан беріледі. Интернетке ашық нақты қолдану алдында email verification, қосымша security review, резервтік көшіру, деректер құпиялығы және пайдалану ережелері қажет.
