@@ -1,8 +1,7 @@
-node_modules/
-.env
-*.sqlite
-*.sqlite-shm
-*.sqlite-wal
-dist/
-coverage/
-.DS_Store
+instance/
+.venv/
+*.csv
+*.db*
+.env*
+__pycache__/
+*.joblib
