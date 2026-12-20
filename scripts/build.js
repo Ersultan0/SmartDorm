@@ -1,5 +1,5 @@
 import {existsSync,mkdirSync,writeFileSync} from 'node:fs';
-for(const f of ['public/index.html','public/app.js','public/i18n.js','public/styles.css','server/index.js','server/db.js','server/catalog.js','server/ml.js'])if(!existsSync(f))throw Error('Missing '+f);
+for(const f of ['public/index.html','public/app.js','public/i18n.js','public/styles.css','public/map.js','public/guide.js','server/assistant.js','server/index.js','server/db.js','server/catalog.js','server/ml.js'])if(!existsSync(f))throw Error('Missing '+f);
 // Render's existing static service publishes dist; keep that URL usable while
 // all authenticated traffic and API calls stay on the same backend origin.
 mkdirSync('dist',{recursive:true});
