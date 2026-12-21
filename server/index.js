@@ -126,23 +126,21 @@ async function appData(q,u){
 }
 async function route(q,req,res,url,b){
  const p=url.pathname,m=req.method;const u=await getUser(q,req);
- if(m==='GET'&&p==='/api/health')return {ok:true,version:'3.2.0',database:dbType,demo};
+ if(m==='GET'&&p==='/api/health')return {ok:true,version:'3.3.0',database:dbType,demo};
  if(m==='GET'&&p==='/api/public')return {demo,dorms:(await dorms(q)).map(({rooms,...d})=>d),dbType};
  if(m==='GET'&&p==='/api/me')return {user:u?clean(u):null,demo};
  if(m==='POST'&&p==='/api/login')return {user:await login(q,req,b,res)};
  if(m==='POST'&&p==='/api/register'){
   rate(req);
-  // The public diploma instance is hosted outside Kazakhstan. Accept only invented
-  // codes explicitly invalid as national IDs. Never receive or retain real IINs.
-  const demoIin=typeof b.iin==='string'?b.iin.trim():'';
-  if(!/^000000[0-9]{6}$/.test(demoIin))fail(400,'Тек сынақ ЖСН: 000000 және 6 сан. Нақты ЖСН енгізбеңіз.');
-  if(await q.one('SELECT user_id FROM sd3_iin_demo WHERE demo_code=?',demoIin))fail(409,'Бұл сынақ ЖСН тіркелген.');
+  // Registration no longer asks for an identification number. Refuse legacy
+  // submissions containing an identifier rather than retain or process it.
+  if(b.iin!==undefined&&b.iin!==null&&b.iin!=='')fail(400,'ЖСН қажет емес. ЖСН жібермеңіз.');
   const e=email(b.email);if(e.endsWith('@smartdorm.test'))fail(400,'Логин резервтелген.');if(await q.one('SELECT id FROM sd3_users WHERE email=?',e))fail(409,'Бұл email тіркелген.');
   if(!demo&&dbType==='PostgreSQL'){
     const t=await q.one("SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name='users'");
     if(t&&await q.one('SELECT id FROM users WHERE LOWER(email)=?',e))fail(409,'Email бұрын тіркелген. Жүйеге кіріңіз.');
   }
-  const id=await addUser(q,{name:requireText(b.name,2,100,'Аты-жөні'),email:e,password:password(b.password),university:requireText(b.university,2,150,'Университет'),course:integer(b.course,1,6,'Курс'),phone:requireText(b.phone,7,30,'Телефон')});await q.run('INSERT INTO sd3_iin_demo VALUES(?,?)',id,demoIin);return {message:'Тіркелу аяқталды. Жүйеге кіріңіз.'}
+  await addUser(q,{name:requireText(b.name,2,100,'Аты-жөні'),email:e,password:password(b.password),university:requireText(b.university,2,150,'Университет'),course:integer(b.course,1,6,'Курс'),phone:requireText(b.phone,7,30,'Телефон')});return {message:'Тіркелу аяқталды. Жүйеге кіріңіз.'}
  }
  if(m==='POST'&&p==='/api/logout'){
   const t=(req.headers.cookie||'').match(/sd_session=([a-f0-9]{64})/)?.[1];if(t)await q.run('DELETE FROM sd3_sessions WHERE token=?',hash(t));res.setHeader('Set-Cookie',cookie('',0));return {ok:true}

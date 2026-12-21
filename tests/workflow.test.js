@@ -21,11 +21,11 @@ test('secure end-to-end lifecycle, persistence and ML',async()=>{
  await req('/dorms',{cookie:studentCookie,body:{name:'forbidden'},status:403});
  const unique='test@test.invalid';
  await req('/register',{body:{name:'Test Student',email:'rejected@test.invalid',password:'AstrongPassword1',university:'Test University',course:2,phone:'+77001112233',iin:'111111111111'},status:400});
- await req('/register',{body:{name:'Test Student',email:unique,password:'AstrongPassword1',university:'Test University',course:2,phone:'+77001112233',iin:'000000000001',role:'admin'}});
+ await req('/register',{body:{name:'Test Student',email:unique,password:'AstrongPassword1',university:'Test University',course:2,phone:'+77001112233',role:'admin'}});
  otherCookie=(await req('/login',{body:{email:unique,password:'AstrongPassword1'}})).cookie;
  assert.equal((await req('/dashboard',{cookie:otherCookie})).data.user.role,'student');
  const d=(await req('/dorms',{cookie:adminCookie,body:{name:'Test Dorm',university:'Test University',address:'Test street 1',fee:50000}})).data;
- await req('/register',{body:{name:'Duplicate Test',email:'duplicate@test.invalid',password:'AstrongPassword1',university:'Test University',course:2,phone:'+77001112233',iin:'000000000001'},status:409});
+ await req('/register',{body:{name:'Duplicate Test',email:unique,password:'AstrongPassword1',university:'Test University',course:2,phone:'+77001112233'},status:409});
  const accounts=(await req('/dashboard',{cookie:adminCookie})).data.accounts;
  const account=accounts.find(a=>a.dorm_id===d.id);assert.ok(account);assert.equal(account.enabled,0);assert.ok(!('password_hash' in account));
  await req('/dorm-accounts/reset',{cookie:studentCookie,body:{dormId:d.id},status:403});

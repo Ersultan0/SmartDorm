@@ -17,10 +17,11 @@ const mapLink=d=>'https://www.google.com/maps/search/?api=1&query='+encodeURICom
 let origin=null, manual=false, currentCenter=[43.238,76.92], currentZoom=12;
 export function clearMapLocation(){origin=null;manual=false;currentCenter=[43.238,76.92];currentZoom=12}
 export function createMap(root,dorms,onApply,onAsk){
- let selected=null, type='all',search='',zoom=currentZoom,center=[...currentCenter],choose=false,near=false,drag=null,groups=[],destroyed=false,tileKey='';
+ let selected=null, type='all',search='',zoom=currentZoom,center=[...currentCenter],choose=false,near=false,drag=null,groups=[],destroyed=false,tileKey='',listLimit=10,pinch=null,ignoreGesture=false;
+ const pointers=new Map();
  root.innerHTML=`<section class="finder panel"><div class="finder-heading"><div><div class="finder-kicker">SmartDorm Map</div><h2>${tr('Картадан жатақхана табыңыз','Найдите общежитие на карте','Find a dorm on the map')}</h2><p class="sub">${tr('Алматы · расталған мекенжайлар және кампустар','Алматы · известные адреса и кампусы','Almaty · known addresses and campuses')}</p></div><button type="button" class="btn primary find-near">◎ ${tr('Маған жақын','Рядом со мной','Near me')}</button></div>
  <div class="finder-controls"><input class="input map-search" type="search" placeholder="${tr('Жатақхана, ЖОО немесе мекенжай','Общежитие, вуз или адрес','Dorm, university or address')}" aria-label="${tr('Картадан іздеу','Поиск на карте','Search map')}"><select class="input map-type" aria-label="${tr('Жатақхана түрі','Тип общежития','Accommodation type')}"><option value="all">${tr('Барлық түрі','Все типы','All types')}</option><option value="public">${tr('Мемлекеттік ЖОО','Государственные вузы','Public universities')}</option><option value="private">${tr('Жекеменшік','Частные','Private')}</option><option value="other">${tr('Басқа','Другие','Other')}</option></select><button type="button" class="btn secondary map-origin">⌖ ${tr('Нүкте таңдау','Выбрать точку','Set starting point')}</button></div>
- <div class="map-layout"><div><div class="map-stage" role="region" aria-label="${tr('Алматы картасы','Карта Алматы','Almaty map')}" tabindex="0"><div class="map-tiles"></div><div class="map-pins"></div><div class="map-zoom"><button type="button" aria-label="Zoom in" class="map-plus">+</button><button type="button" aria-label="Zoom out" class="map-minus">−</button><button type="button" title="${tr('Алматыға оралу','Вернуться в Алматы','Back to Almaty')}" class="map-reset">⌂</button></div><a class="map-attribution" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a></div><div class="map-meta"><small class="map-status" aria-live="polite"></small><small>${tr('Нүктелердің бір бөлігі — шамамен кампус мекенжайы. Қашықтық түзу сызықпен. Карта сервисі көрінетін аймақты алады.','Часть точек — примерное положение кампуса. Расстояние по прямой. Картографический сервис получает видимую область.','Some points are approximate campus locations. Straight-line distances. The map service receives the viewed area.')}</small></div></div><div class="map-results"><div class="map-result-heading"></div><div class="map-result-list"></div></div></div>
+ <div class="map-layout"><div><div class="map-stage" role="region" aria-label="${tr('Алматы картасы','Карта Алматы','Almaty map')}" tabindex="0"><div class="map-tiles"></div><div class="map-pins"></div><div class="map-zoom"><button type="button" aria-label="${tr('Үлкейту','Увеличить','Zoom in')}" class="map-plus">+</button><button type="button" aria-label="${tr('Кішірейту','Уменьшить','Zoom out')}" class="map-minus">−</button><button type="button" title="${tr('Алматыға оралу','Вернуться в Алматы','Back to Almaty')}" class="map-reset">⌂</button></div><a class="map-attribution" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a></div><div class="map-meta"><small class="map-status" aria-live="polite"></small><small>${tr('Нүктелердің бір бөлігі — шамамен кампус мекенжайы. Қашықтық түзу сызықпен. Карта сервисі көрінетін аймақты алады.','Часть точек — примерное положение кампуса. Расстояние по прямой. Картографический сервис получает видимую область.','Some points are approximate campus locations. Straight-line distances. The map service receives the viewed area.')}</small></div></div><div class="map-results"><div class="map-result-heading"></div><div class="map-result-list"></div></div></div>
  <div class="map-legend"><span><i></i>${tr('Мемлекеттік ЖОО','Государственные вузы','Public universities')}</span><span><i class="private"></i>${tr('Жекеменшік','Частные','Private')}</span><span><i class="me"></i>${tr('Бастапқы нүкте','Начальная точка','Starting point')}</span></div></section>`;
  const $=s=>root.querySelector(s),stage=$('.map-stage'),tiles=$('.map-tiles'),pins=$('.map-pins'),list=$('.map-result-list'),heading=$('.map-result-heading'),msg=$('.map-status');
  const filtered=()=>dorms.filter(d=>(type==='all'||(d.catalog?.ownership||'other')===type)&&(!search||[d.name,d.university,d.address,...(d.catalog?.name||[]),...(d.catalog?.university||[])].some(x=>x.toLowerCase().includes(search))));
@@ -34,7 +35,7 @@ export function createMap(root,dorms,onApply,onAsk){
   if(selected)ds.sort((a,b)=>Number(selected.includes(b.id))-Number(selected.includes(a.id)));
   const known=ds.filter(point).length;
   heading.innerHTML='<strong>'+ds.length+' '+tr('жатақхана','общежитий','dorms')+'</strong><small>'+known+' '+tr('картада','на карте','on map')+(near?' · '+tr('жақыны бірінші','сначала ближайшие','nearest first'):'')+'</small>';
-  list.innerHTML=ds.length?ds.map(items).join(''):'<div class="empty">'+tr('Нәтиже жоқ','Нет результатов','No results')+'</div>';
+  list.innerHTML=ds.length?ds.slice(0,listLimit).map(items).join('')+(ds.length>listLimit?'<button type="button" class="btn secondary map-more" data-more="1">'+tr('Тағы көрсету','Показать ещё','Show more')+' ('+Math.min(10,ds.length-listLimit)+')</button>':''):'<div class="empty">'+tr('Нәтиже жоқ','Нет результатов','No results')+'</div>';
  }
  function redraw(){
   if(destroyed||!stage.isConnected)return;
@@ -57,25 +58,45 @@ export function createMap(root,dorms,onApply,onAsk){
   currentCenter=[...center];currentZoom=zoom;
  }
  function refresh(){renderList();redraw()}
- function setOrigin(a,b,isManual){origin=[a,b];manual=isManual;choose=false;stage.classList.remove('choosing');selected=null;near=true;center=distanceKm(a,b,43.238,76.92)<50?[a,b]:[43.238,76.92];zoom=13;msg.textContent=tr('Қашықтық құрылғыда есептелді.','Расстояние рассчитано на устройстве.','Distance calculated on your device.');refresh()}
+ function setOrigin(a,b,isManual){origin=[a,b];manual=isManual;choose=false;stage.classList.remove('choosing');selected=null;listLimit=10;near=true;center=distanceKm(a,b,43.238,76.92)<50?[a,b]:[43.238,76.92];zoom=13;msg.textContent=tr('Қашықтық құрылғыда есептелді.','Расстояние рассчитано на устройстве.','Distance calculated on your device.');refresh()}
  $('.find-near').addEventListener('click',()=>{
   if(!navigator.geolocation){msg.textContent=tr('Геолокация қолжетімсіз. Нүктені таңдаңыз.','Геолокация недоступна. Выберите точку.','Geolocation unavailable. Set a starting point.');return}
   msg.textContent=tr('Телефоннан орналасуды анықтауға рұқсат беріңіз…','Разрешите доступ к местоположению…','Allow location access on your device…');
   navigator.geolocation.getCurrentPosition(p=>{if(!root.isConnected)return;setOrigin(p.coords.latitude,p.coords.longitude,false)},()=>{if(!root.isConnected)return;msg.textContent=tr('Орналасу анықталмады. Картадан нүкте таңдаңыз.','Не удалось определить местоположение. Выберите точку на карте.','Location unavailable. Select a point on the map.')},{enableHighAccuracy:false,timeout:12000,maximumAge:0})
  });
  $('.map-origin').addEventListener('click',()=>{choose=!choose;stage.classList.toggle('choosing',choose);msg.textContent=choose?tr('Картадан бастапқы нүктені басыңыз.','Нажмите на начальную точку на карте.','Tap a starting point on the map.'):''});
- $('.map-search').addEventListener('input',e=>{search=e.target.value.toLowerCase().trim();selected=null;refresh()});
- $('.map-type').addEventListener('change',e=>{type=e.target.value;selected=null;refresh()});
+ $('.map-search').addEventListener('input',e=>{search=e.target.value.toLowerCase().trim();selected=null;listLimit=10;refresh()});
+ $('.map-type').addEventListener('change',e=>{type=e.target.value;selected=null;listLimit=10;refresh()});
  function zoomBy(n){zoom=clamp(zoom+n,10,17);redraw()}
  $('.map-plus').onclick=()=>zoomBy(1);$('.map-minus').onclick=()=>zoomBy(-1);
  $('.map-reset').onclick=()=>{center=[43.238,76.92];zoom=12;selected=null;refresh()};
  stage.addEventListener('keydown',e=>{if(e.target!==stage)return;if(e.key==='+'||e.key==='=')zoomBy(1);if(e.key==='-')zoomBy(-1);if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();const [x,y]=xy(...center,zoom);center=latlon(x+(e.key==='ArrowRight'?100:e.key==='ArrowLeft'?-100:0),y+(e.key==='ArrowDown'?100:e.key==='ArrowUp'?-100:0),zoom);redraw()}});
- stage.addEventListener('pointerdown',e=>{if(e.target.closest('button,a')||e.button!==0)return;drag={x:e.clientX,y:e.clientY};stage.setPointerCapture(e.pointerId)});
- stage.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(Math.hypot(dx,dy)>5){tiles.style.transform='translate('+dx+'px,'+dy+'px)';pins.style.transform=tiles.style.transform}});
- stage.addEventListener('pointercancel',()=>{drag=null;tiles.style.transform=pins.style.transform=''});
- stage.addEventListener('pointerup',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag=null;tiles.style.transform=pins.style.transform='';const [x,y]=xy(...center,zoom);if(Math.hypot(dx,dy)>5){center=latlon(x-dx,y-dy,zoom);redraw()}else if(choose){const r=stage.getBoundingClientRect(),[a,b]=latlon(x+e.clientX-r.left-r.width/2,y+e.clientY-r.top-r.height/2,zoom);setOrigin(a,b,true)}});
- pins.addEventListener('click',e=>{const b=e.target.closest('[data-group]');if(!b)return;const g=groups[Number(b.dataset.group)];if(!g)return;selected=g.map(d=>d.id);renderList();redraw();list.scrollTop=0});
- list.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=dorms.find(x=>x.id===(b.dataset.focus||b.dataset.ask||b.dataset.apply));if(!d)return;if(b.dataset.ask){onAsk(d);return}if(b.dataset.apply){onApply?.(d);return}if(point(d)){selected=[d.id];center=[point(d).lat,point(d).lon];zoom=15;refresh();list.scrollTop=0}else msg.textContent=tr('Бұл мекенжайдың координаты расталмаған.','Координаты этого адреса не подтверждены.','Coordinates for this address are not confirmed.')});
+ // Single finger pan, two-finger zoom; do not move the page while a map gesture is active.
+ const resetTransforms=()=>{tiles.style.transform=pins.style.transform=''};
+ const span=()=>{const [a,b]=[...pointers.values()];return a&&b?Math.hypot(b.x-a.x,b.y-a.y):0};
+ stage.addEventListener('pointerdown',e=>{
+  if(e.target.closest('button,a')||e.button!==0)return;
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});stage.setPointerCapture(e.pointerId);
+  if(pointers.size===1){ignoreGesture=false;drag={id:e.pointerId,x:e.clientX,y:e.clientY}}
+  else if(pointers.size===2){drag=null;ignoreGesture=true;pinch={initial:Math.max(1,span()),ratio:1};resetTransforms()}
+ });
+ stage.addEventListener('pointermove',e=>{
+  if(!pointers.has(e.pointerId))return;
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(pinch&&pointers.size>=2){pinch.ratio=clamp(span()/pinch.initial,.5,2.5);tiles.style.transform=pins.style.transform='scale('+pinch.ratio+')';return}
+  if(!drag||ignoreGesture||drag.id!==e.pointerId)return;
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(Math.hypot(dx,dy)>5){tiles.style.transform='translate('+dx+'px,'+dy+'px)';pins.style.transform=tiles.style.transform}
+ });
+ stage.addEventListener('pointercancel',e=>{pointers.delete(e.pointerId);pinch=null;drag=null;ignoreGesture=true;resetTransforms()});
+ stage.addEventListener('pointerup',e=>{
+  if(!pointers.has(e.pointerId))return;pointers.delete(e.pointerId);
+  if(pinch){const ratio=pinch.ratio;pinch=null;drag=null;resetTransforms();zoom=clamp(zoom+Math.round(Math.log2(ratio)),10,17);redraw();return}
+  if(!drag||ignoreGesture){drag=null;resetTransforms();return}
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag=null;resetTransforms();const [x,y]=xy(...center,zoom);
+  if(Math.hypot(dx,dy)>5){center=latlon(x-dx,y-dy,zoom);redraw()}else if(choose){const r=stage.getBoundingClientRect(),[a,b]=latlon(x+e.clientX-r.left-r.width/2,y+e.clientY-r.top-r.height/2,zoom);setOrigin(a,b,true)}
+ });
+ pins.addEventListener('click',e=>{const b=e.target.closest('[data-group]');if(!b)return;const g=groups[Number(b.dataset.group)];if(!g)return;selected=g.map(d=>d.id);listLimit=Math.max(10,g.length);renderList();redraw();list.scrollTop=0});
+ list.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.more){listLimit+=10;renderList();return}const d=dorms.find(x=>x.id===(b.dataset.focus||b.dataset.ask||b.dataset.apply));if(!d)return;if(b.dataset.ask){onAsk(d);return}if(b.dataset.apply){onApply?.(d);return}if(point(d)){selected=[d.id];center=[point(d).lat,point(d).lon];zoom=15;refresh();list.scrollTop=0}else msg.textContent=tr('Бұл мекенжайдың координаты расталмаған.','Координаты этого адреса не подтверждены.','Coordinates for this address are not confirmed.')});
  const observer=new ResizeObserver(()=>redraw());observer.observe(stage);
  if(origin){near=true;msg.textContent=manual?tr('Бастапқы нүкте таңдалды.','Начальная точка выбрана.','Starting point selected.'):tr('Қашықтық құрылғыда есептеледі.','Расстояние рассчитано на устройстве.','Distance calculated on your device.')}
  refresh();return ()=>{destroyed=true;observer.disconnect()}
