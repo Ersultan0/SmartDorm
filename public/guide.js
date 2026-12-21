@@ -2,14 +2,15 @@ import {getLang} from './i18n.js';
 import {createMap,clearMapLocation} from './map.js';
 const tr=(k,r,e)=>({kk:k,ru:r,en:e})[getLang()]||k;
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let dispose=null, history=[],context={},selected=null,language=null,busy=false,epoch=0;
-export function resetFinder(){dispose?.();dispose=null;history=[];context={};selected=null;busy=false;epoch++;clearMapLocation()}
-export function finderMarkup(){return '<section class="finder-section" id="finder"><div id="dormMap"></div><div id="dormAssistant"></div></section>'}
-export function detachFinder(){dispose?.();dispose=null}
-export function mountFinder(dorms,{post,onApply}){
+let dispose=null, history=[],context={},selected=null,language=null,busy=false,epoch=0,paint=null;
+export function resetFinder(){dispose?.();dispose=null;paint=null;history=[];context={};selected=null;busy=false;epoch++;clearMapLocation()}
+export function finderMarkup(view){return '<section class="finder-section separated-view '+(view==='assistant'?'assistant-view':'map-view')+'">'+(view==='assistant'?'<div id="dormAssistant"></div>':'<div id="dormMap"></div>')+'</section>'}
+export function detachFinder(){dispose?.();dispose=null;paint=null}
+export function mountFinder(dorms,{post,onApply,onMap,onAssistant}){
  detachFinder();
- const map=document.querySelector('#dormMap'),assistant=document.querySelector('#dormAssistant');if(!map||!assistant)return;
+ const map=document.querySelector('#dormMap'),assistant=document.querySelector('#dormAssistant');if(!map&&!assistant)return;
  if(language!==getLang()){history=[];context={};selected=null;busy=false;epoch++;language=getLang()}
+ if(map){dispose=createMap(map,dorms,onApply,d=>{if(busy){epoch++;busy=false}selected=d.id;context={dormId:d.id};onAssistant?.()});return}
  const welcome=tr('Сәлем! Қай жатақхана қызықтырады? Университетті, бюджетіңізді немесе қалаған кіру күніңізді жазыңыз. Мен базадағы орындар мен шығу жоспарларын тексеріп, өтініш беруге көмектесемін.','Здравствуйте! Какое общежитие вас интересует? Напишите вуз, бюджет или дату заезда. Проверю места и планы выезда в базе, помогу с заявкой.','Hello! Which dorm interests you? Enter your university, budget or move-in date. I can check database vacancies and planned checkouts and guide you through applying.');
  const suggestions=[tr('Өтінішті қалай беремін?','Как подать заявку?','How do I apply?'),tr('Қашан орын босайды?','Когда освободятся места?','When will beds free up?'),tr('Жеке жатақхана іздеймін','Ищу частное общежитие','Find a private dorm'),tr('50 мыңға дейін жатақхана','Общежитие до 50 тысяч','Dorm under 50,000'),tr('Маған жақын жатақхана','Ближайшее общежитие','Dorms near me')];
  assistant.innerHTML=`<section class="guide panel" id="assistant"><div class="guide-header"><div class="guide-avatar">✦</div><div><h2>SmartDorm ${tr('ассистенті','ассистент','assistant')}</h2><small>${tr('Базаға сүйенетін тегін интеллектуалды көмекші','Бесплатный интеллектуальный помощник по базе','Free database-grounded smart assistant')}</small></div><button class="btn ghost guide-reset" type="button">${tr('Жаңа чат','Новый чат','New chat')}</button></div><div class="guide-chat" role="log" aria-live="polite" aria-label="${tr('Ассистентпен чат','Чат с помощником','Assistant chat')}"></div><div class="guide-context"></div><div class="guide-chips">${suggestions.map((s,i)=>'<button type="button" data-chip="'+i+'">'+esc(s)+'</button>').join('')}</div><form class="guide-form"><input class="input guide-input" maxlength="500" required autocomplete="off" placeholder="${tr('Сұрағыңызды жазыңыз…','Напишите вопрос…','Ask a question…')}" aria-label="${tr('Сұрақ','Вопрос','Question')}"><button type="submit" class="btn primary guide-send">${tr('Жіберу','Отправить','Send')} ↑</button></form><small class="guide-foot">${tr('Жеке деректерді жазбаңыз. Генеративті AI емес: жауап сұрақтың мағынасы мен жүйедегі дерекке негізделеді.','Не вводите персональные данные. Это не генеративный ИИ: ответы основаны на смысле запроса и данных системы.','Do not enter personal data. This is not generative AI: answers use query intent and database records.')}</small></section>`;
@@ -24,10 +25,10 @@ export function mountFinder(dorms,{post,onApply}){
   history.push({role:'user',text:question});input.value='';busy=true;render();const seq=epoch;
   try{const r=await post('/assistant',{question,language:getLang(),dormId:selected||undefined,context});if(seq!==epoch)return;context=r.context||{};history.push({role:'bot',text:r.answer,ids:r.dormIds,intent:r.intent,engine:r.engine});}
   catch{if(seq===epoch)history.push({role:'bot',text:tr('Сервер қолжетімсіз немесе сұраныс шектеуі. Кейін қайталап көріңіз.','Сервер недоступен или достигнут лимит. Попробуйте позже.','Server unavailable or rate limit reached. Try again later.')})}
-  finally{if(seq===epoch){busy=false;history=history.slice(-24);if(assistant.isConnected)render()}}
+  finally{if(seq===epoch){busy=false;history=history.slice(-24);paint?.()}}
  };
  function choose(d){selected=d.id;context={dormId:d.id};render();assistant.scrollIntoView({behavior:'smooth',block:'start'});input.focus({preventScroll:true})}
  $('.guide-form').addEventListener('submit',e=>{e.preventDefault();ask(input.value)});
- assistant.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.chip!==undefined)ask(suggestions[Number(b.dataset.chip)]);if(b.dataset.scope){const d=dorms.find(x=>x.id===b.dataset.scope);if(d)choose(d)}if(b.dataset.app){const d=dorms.find(x=>x.id===b.dataset.app);if(d)onApply?.(d)}if(b.dataset.clear){selected=null;context={};render()}if(b.dataset.showmap)map.scrollIntoView({behavior:'smooth',block:'start'});if(b.classList.contains('guide-reset')){epoch++;busy=false;history=[];selected=null;context={};input.value='';render()}});
- dispose=createMap(map,dorms,onApply,choose);render()
+ assistant.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.chip!==undefined)ask(suggestions[Number(b.dataset.chip)]);if(b.dataset.scope){const d=dorms.find(x=>x.id===b.dataset.scope);if(d)choose(d)}if(b.dataset.app){const d=dorms.find(x=>x.id===b.dataset.app);if(d)onApply?.(d)}if(b.dataset.clear){selected=null;context={};render()}if(b.dataset.showmap)onMap?.();if(b.classList.contains('guide-reset')){epoch++;busy=false;history=[];selected=null;context={};input.value='';render()}});
+ paint=render;render()
 }
