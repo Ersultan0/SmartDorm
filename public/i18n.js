@@ -1,4 +1,13 @@
-const rows=`Карта|Карта|Map
+const rows=`Негізгі мәзір|Главное меню|Main navigation
+Мәзір|Меню|Menu
+Бос орындар|Свободные места|Available beds
+Тек жүйеде бос орны расталған жатақханалар.|Только общежития с подтверждёнными свободными местами в системе.|Only dormitories with confirmed vacancies in the system.
+Бос орны бар:|Есть свободные места:|With free beds:
+Базада бос орын расталмаған.|В базе нет подтверждённых свободных мест.|No confirmed vacancies in the database.
+Орналасқан студенттер|Заселённые студенты|Checked-in students
+Тағы көрсету|Показать ещё|Show more
+ЖСН қажет емес. ЖСН жібермеңіз.|ИИН не требуется. Не отправляйте ИИН.|An IIN is not required. Do not send one.
+Карта|Карта|Map
 Ассистент|Ассистент|Assistant
 Картадан іздеу|Поиск на карте|Find on map
 Карта және ассистент|Карта и ассистент|Map and assistant
@@ -311,10 +320,6 @@ const rows=`Карта|Карта|Map
 Орындар нақтыланады|Наличие уточняется|Availability unconfirmed
 Орын саны белгісіз|Число мест неизвестно|Bed count unknown
 Ресми дереккөз|Официальный источник|Official source
-ЖСН (ИИН) — сынақ мәні|ИИН — тестовое значение|IIN — test value
-Тек 000000 және 6 сан. Нақты ЖСН енгізбеңіз.|Только 000000 и ещё 6 цифр. Не вводите реальный ИИН.|Use 000000 followed by 6 digits. Do not enter a real IIN.
-Тек сынақ ЖСН: 000000 және 6 сан. Нақты ЖСН енгізбеңіз.|Только тестовый ИИН: 000000 и ещё 6 цифр. Не вводите реальный ИИН.|Test IIN only: 000000 followed by 6 digits. Do not enter a real IIN.
-Бұл сынақ ЖСН тіркелген.|Этот тестовый ИИН уже зарегистрирован.|This test IIN is already registered.
 Құпиясөзді көрсету|Показать пароль|Show password
 Құпиясөзді жасыру|Скрыть пароль|Hide password
 Жатақхана аккаунттары|Аккаунты общежитий|Dormitory accounts
