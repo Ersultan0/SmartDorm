@@ -70,7 +70,6 @@ CREATE TABLE IF NOT EXISTS sd3_tickets (id TEXT PRIMARY KEY,user_id TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS sd3_payments (id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES sd3_users(id),application_id TEXT NOT NULL REFERENCES sd3_applications(id),amount INTEGER NOT NULL CHECK(amount>0),period TEXT NOT NULL,method TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(application_id,period));
 CREATE TABLE IF NOT EXISTS sd3_catalog (dorm_id TEXT PRIMARY KEY REFERENCES sd3_dorms(id), metadata TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sd3_dorm_accounts (dorm_id TEXT PRIMARY KEY REFERENCES sd3_dorms(id), user_id TEXT NOT NULL UNIQUE REFERENCES sd3_users(id), enabled INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS sd3_iin_demo (user_id TEXT PRIMARY KEY REFERENCES sd3_users(id), demo_code TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS sd3_audit (id TEXT PRIMARY KEY,actor TEXT NOT NULL,action TEXT NOT NULL,target TEXT NOT NULL,created_at TEXT NOT NULL);
 `;
 export async function initDB(){
